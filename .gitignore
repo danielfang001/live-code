@@ -1,0 +1,6 @@
+sessions/
+.venv/
+__pycache__/
+library/
+.DS_Store
+*.pyc
