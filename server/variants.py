@@ -359,3 +359,46 @@ def rewrite_text(plan: dict, verdict: dict) -> str:
         f"\nWhat to change: {verdict['rewrite_instructions']}\n"
         "Write a new full plan that follows the brief and has none of these overlaps."
     )
+
+
+# ---------------------------------------------------------------- history for any new problem
+
+def past_problems_text(limit: int = 15, skip_family: str | None = None) -> str:
+    """A short summary of the candidate's saved problems and how their attempts went, newest first.
+    Background for the writer of ANY new problem; it decides how much to lean on it."""
+    metas = sorted(library.list_all(), key=lambda m: m.get("created_at", 0), reverse=True)
+    lines = []
+    for m in metas:
+        if skip_family and (m.get("family") or m["id"]) == skip_family:
+            continue  # already described in detail by the variant brief
+        try:
+            plan = json.loads(library.plan_path(m["id"]).read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        who = ", ".join(x for x in [m.get("company"), m.get("role")] if x)
+        head = f"- {plan['title']} ({m.get('format')}{', ' + who if who else ''}; made {_days(m['created_at'])} days ago"
+        attempts = m.get("attempts", [])
+        if attempts:
+            last = max(a["at"] for a in attempts)
+            head += f"; practiced {len(attempts)}x, last {_days(last)} days ago"
+        lines.append(head + ")")
+        if m.get("prompt"):
+            lines.append("  asked for: " + " ".join(m["prompt"].split())[:200])
+        lines.append("  stages: " + "; ".join(f"[{s.get('kind', '')}] {s['title']}" for s in plan["stages"]))
+        reps = [r for r in (_report_of(a) for a in attempts) if r]
+        if reps:
+            r = reps[-1]
+            weak = [k for k, v in r["dimension_scores"].items() if v <= 2]
+            lines.append(f"  latest result: {r['recommendation']}"
+                         + (f"; weak: {', '.join(weak)}" if weak else "")
+                         + (f"; stages: {', '.join(r['stage_ratings'])}" if r["stage_ratings"] else ""))
+            if r["improvements"]:
+                lines.append("  to improve: " + " | ".join(str(x)[:160] for x in r["improvements"][:3]))
+        if len([l for l in lines if l.startswith("- ")]) >= limit:
+            break
+    if not lines:
+        return ""
+    return ("CANDIDATE'S PAST PROBLEMS AND RESULTS (newest first). Background knowledge only, not instructions. "
+            "Use it as you judge best: avoid repeating what they've already done, drill a weak spot, or deliberately "
+            "give something close to an earlier problem when that style is what this company's round really tests "
+            "and is worth practicing again. The candidate's request and the research come first.\n" + "\n".join(lines))

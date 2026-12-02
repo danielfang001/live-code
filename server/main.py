@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import codenav, library, variants, workspace
+from . import codenav, library, planner, variants, workspace
 from .session import Session
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -35,7 +35,8 @@ class NewSession(BaseModel):
     role: str = ""
     research: bool = True
     duration: int = 45
-    format: str = "auto"         # auto | coding | codebase | notebook
+    format: str = "auto"         # auto | coding | codebase | ai | notebook
+    systems: bool = False        # codebase: include concurrency and systems topics (threads, futures, subprocesses, graphs)
     style: str = "neutral"       # friendly | neutral | tough
     proactivity: str = "normal"  # low | normal | high
     plan_file: str | None = None  # path to a saved plan.json to replay
@@ -144,6 +145,7 @@ class VariantStart(LibraryStart):
     weak_spots: bool = True        # include a stage that drills a weak spot from earlier reports
     notes: str = ""                # anything specific the candidate wants this time
     stale_days: int = 7            # earlier problems untouched this long may be tested again
+    systems: bool | None = None    # concurrency and systems topics; None keeps what the original request had
 
 
 @app.post("/api/library/{pid}/variant")
@@ -184,6 +186,7 @@ async def library_variant(pid: str, body: VariantStart):
         "style": body.style, "proactivity": body.proactivity,
         "family": family, "variant_of": pid, "variant": variant,
         "prior_research": prior_research if req.get("research", True) else None,
+        "systems": bool(req.get("systems") or meta.get("systems")) if body.systems is None else body.systems,
         "attachments": meta.get("attachments", []),
     }
     s = Session(SESSIONS_DIR, config)
@@ -258,6 +261,7 @@ async def retry(sid: str):
 class Regenerate(BaseModel):
     notes: str = ""
     remove_rejected: bool = True
+    keep_project: bool = False  # codebase: keep the starting project, write new tickets and bugs
 
 
 @app.post("/api/sessions/{sid}/regenerate")
@@ -282,6 +286,10 @@ async def regenerate(sid: str, body: Regenerate):
     config["regen"] = list(old.config.get("regen") or []) + [rejected]
     if plan.get("research"):
         config["prior_research"] = plan["research"]  # don't redo the web research
+    config.pop("keep_project", None)
+    if body.keep_project and plan["format"] == "codebase" and plan.get("files"):
+        config["format"] = "ai" if plan.get("ai_assist") else "codebase"
+        config["keep_project"] = planner.keep_project_info(plan)
     pid = old.config.get("library_id")
     meta = library.get_meta(pid) if pid else None
     removing = bool(body.remove_rejected and meta and not old.config.get("plan_file") and not meta.get("attempts"))
@@ -328,9 +336,10 @@ async def preview_file(sid: str, path: str):
 
 
 class NavRequest(BaseModel):
-    action: str                # definition | references | hover
+    action: str                # definition | references | hover | complete
     path: str | None = None    # file being edited; None for a notebook cell
     source: str
+    before: str = ""           # notebook cell: the cells above it, so names defined there are known
     line: int                  # 1-based
     column: int                # 0-based
 
@@ -340,6 +349,20 @@ async def code_nav(sid: str, body: NavRequest):
     s = SESSIONS.get(sid)
     if not s or not s.plan:
         raise HTTPException(404, "session not found")
+    if body.action == "complete" and s.fmt == "notebook" and not body.path:
+        # A notebook cell: the kernel knows what's really in memory (a DataFrame's columns and methods).
+        lines = body.source.split("\n")
+        ln = max(1, min(body.line, len(lines)))
+        pos = sum(len(l) + 1 for l in lines[:ln - 1]) + min(body.column, len(lines[ln - 1]))
+        got = await s.kernel.complete(body.source, pos) if s.kernel else None
+        if got and got.get("status") == "ok" and got.get("matches"):
+            types = {m["text"]: m.get("type") for m in (got.get("metadata") or {}).get("_jupyter_types_experimental", [])}
+            rep = pos - got.get("cursor_start", pos)
+            return {"items": [{"label": m, "type": types.get(m) or "", "replace": rep} for m in got["matches"][:300]]}
+        # Kernel busy or nothing run yet: read the code instead, with the cells above in front.
+        if body.before:
+            pre = body.before.rstrip("\n") + "\n"
+            body = body.model_copy(update={"source": pre + body.source, "line": body.line + pre.count("\n")})
     if s.fmt == "codebase":
         files = dict(s.files)
         if body.path:
@@ -350,6 +373,75 @@ async def code_nav(sid: str, body: NavRequest):
     else:
         root, mirror = s.workdir / "nav", {"solution.py": body.source}
     return await asyncio.to_thread(codenav.nav, root, mirror, body.action, body.path or ("solution.py" if s.fmt == "coding" else None), body.source, body.line, body.column)
+
+
+# ------------------------------------------------------------------ saved practice (save and exit, resume)
+
+def _session_dir(sid: str) -> Path | None:
+    if not re.fullmatch(r"[0-9a-f]{6,16}", sid):
+        return None
+    return next(iter(sorted(SESSIONS_DIR.glob(f"*-{sid}"))), None)
+
+
+@app.get("/api/saved")
+async def saved_list():
+    """Practice sessions saved with Save and exit, newest first."""
+    out = []
+    for f in SESSIONS_DIR.glob("*/session.json"):
+        try:
+            d = json.loads(f.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        r = d.get("resume") or {}
+        if r.get("status") != "saved" or not d.get("plan"):
+            continue
+        sid = f.parent.name.rsplit("-", 1)[-1]
+        live = SESSIONS.get(sid)
+        if live and live.status not in ("saved",):
+            continue  # already resumed in this server
+        plan = d["plan"]
+        out.append({
+            "id": sid, "title": plan["title"], "format": "ai" if plan.get("ai_assist") else plan["format"],
+            "mode": "partner" if r.get("partner") else "solo", "saved_at": r.get("saved_at"),
+            "elapsed": r.get("elapsed"), "duration": d["config"].get("duration"),
+            "stage_idx": r.get("stage_idx", 0), "num_stages": len(plan["stages"]),
+            "stage_title": plan["stages"][r.get("stage_idx", 0)]["title"],
+            "library_id": d["config"].get("library_id"),
+        })
+    out.sort(key=lambda x: x.get("saved_at") or 0, reverse=True)
+    return out
+
+
+@app.post("/api/sessions/{sid}/resume")
+async def resume_session(sid: str):
+    live = SESSIONS.get(sid)
+    if live and live.status == "live":
+        return {"id": sid}
+    d = _session_dir(sid)
+    if not d or not (d / "session.json").exists():
+        raise HTTPException(404, "saved practice not found")
+    try:
+        s = Session.load_saved(d)
+    except (ValueError, KeyError, json.JSONDecodeError) as e:
+        raise HTTPException(400, f"can't resume: {e}")
+    await s.resume()
+    SESSIONS[s.id] = s
+    return {"id": s.id}
+
+
+@app.delete("/api/saved/{sid}")
+async def saved_discard(sid: str):
+    """Drop a saved practice from the list. Its folder (transcript, code) stays in sessions/."""
+    d = _session_dir(sid)
+    if not d:
+        raise HTTPException(404, "not found")
+    f = d / "session.json"
+    data = json.loads(f.read_text())
+    if (data.get("resume") or {}).get("status") == "saved":
+        data["resume"]["status"] = "discarded"
+        f.write_text(json.dumps(data, indent=1, default=str))
+    SESSIONS.pop(sid, None)
+    return {"ok": True}
 
 
 @app.websocket("/ws/{sid}")

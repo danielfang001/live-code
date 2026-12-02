@@ -30,6 +30,7 @@ class Kernel:
         self.lock = asyncio.Lock()
         self.busy = False
         self.generation = 0
+        self.complete_lock = asyncio.Lock()
 
     async def start(self):
         self.km = AsyncKernelManager(kernel_name="python3")
@@ -58,6 +59,23 @@ class Kernel:
                 await self.km.shutdown_kernel(now=True)
         except Exception:
             pass
+
+    async def complete(self, code: str, cursor_pos: int, timeout: float = 2.0) -> dict | None:
+        """Ask the running kernel what can go at cursor_pos. It knows the real objects (df columns, methods).
+        None while a cell is running (the kernel answers only after it finishes) or on timeout."""
+        if not self.kc or self.busy:
+            return None
+        async with self.complete_lock:
+            msg_id = self.kc.complete(code, cursor_pos)
+            end = time.time() + timeout
+            while time.time() < end:
+                try:
+                    msg = await self.kc.get_shell_msg(timeout=max(0.05, end - time.time()))
+                except queue.Empty:
+                    break
+                if msg["parent_header"].get("msg_id") == msg_id:
+                    return msg["content"]
+        return None
 
     async def execute(self, code: str, on_output, timeout: float = 600) -> tuple[list[dict], int | None]:
         """Runs code; calls on_output(outputs) whenever outputs change. Returns (outputs, execution_count)."""

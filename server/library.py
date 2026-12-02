@@ -31,7 +31,7 @@ def save(plan: dict, config: dict, data_from: Path | None = None) -> str:
     meta = {
         "id": pid,
         "title": plan["title"],
-        "format": plan["format"],
+        "format": "ai" if plan.get("ai_assist") else plan["format"],
         "num_stages": len(plan["stages"]),
         "based_on": plan.get("based_on", ""),
         "company": config.get("company") or research.get("company", ""),
@@ -40,7 +40,8 @@ def save(plan: dict, config: dict, data_from: Path | None = None) -> str:
         "duration": config.get("duration", 45),
         "attachments": config.get("attachments", []),
         # The original request, so "New variant" can ask for another problem from it.
-        "request": {k: config.get(k) for k in ("prompt", "company", "role", "research", "format", "duration")},
+        "request": {k: config.get(k) for k in ("prompt", "company", "role", "research", "format", "duration", "systems")},
+        "systems": bool(plan.get("systems")),  # concurrency and systems topics
         "family": config.get("family") or pid,  # problems made from the same request share this
         "variant_of": config.get("variant_of"),
         "created_at": time.time(),

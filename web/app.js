@@ -13,6 +13,7 @@ const EXAMPLES = [
   "Data scientist, product analytics: pandas notebook on e-commerce data, cleaning to recommendation",
   "Practical coding round: build a rate limiter, then extend it with new requirements",
   "Senior backend: implement an LRU cache with TTL, then make it thread-safe",
+  "AI-enabled coding round: implement a feature from a spec in progressive parts, using an AI coding assistant",
 ];
 
 const S = {
@@ -46,32 +47,73 @@ S.monacoReady = new Promise((resolve) => {
 });
 
 // ------------------------------------------------------------------ Setup screen
-const FMT_LABEL = { coding: "Algorithm / single file", codebase: "Codebase: bugs + features", notebook: "Notebook (data)" };
+const FMT_LABEL = { coding: "Algorithm / single file", codebase: "Codebase: bugs + features", ai: "AI-assisted: spec + AI assistant", notebook: "Notebook (data)" };
 const SPEAKS = { low: "rarely", normal: "sometimes", high: "often" };
 
 function setupOptionsSummary() {
   const f = $("format").value;
   const fmt = f === "auto" ? "format picked for you" : (FMT_LABEL[f] || f).toLowerCase();
-  $("su-options-sum").textContent = `${$("duration").value} min, ${fmt}, ${$("style").value} interviewer, speaks up ${SPEAKS[$("proactivity").value] || $("proactivity").value}${$("research").checked ? ", research on" : ""}`;
+  const sysOk = f === "auto" || f === "codebase";
+  $("systems-row").classList.toggle("hidden", !sysOk);
+  const sys = sysOk && $("systems").checked;
+  $("su-options-sum").textContent = `${$("duration").value} min, ${sys && f === "auto" ? "codebase" : fmt}${sys ? " with concurrency topics" : ""}${$("research").checked ? ", research on" : ", no research"}`;
+  const style = $("style").selectedOptions[0]?.textContent || "";
+  $("int-settings-sum").textContent = `${style} interviewer · speaks up ${SPEAKS[$("proactivity").value] || ""}`;
+}
+
+// The "New problem" form opens over the list; closing keeps what you typed.
+function openNew() {
+  $("new-panel").classList.remove("hidden");
+  document.body.classList.add("modal-open");
+  setTimeout(() => $("prompt").focus(), 0);
+}
+function closeNew() {
+  if ($("new-panel").classList.contains("hidden")) return;
+  $("new-panel").classList.add("hidden");
+  document.body.classList.remove("modal-open");
+  $("new-btn").focus();
+}
+
+function initHome() {
+  $("new-btn").onclick = openNew;
+  $("new-close").onclick = closeNew;
+  $("new-backdrop").onclick = closeNew;
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("new-panel").classList.contains("hidden") && !$("setup").classList.contains("hidden")) { e.preventDefault(); closeNew(); }
+  });
+  // Interviewer settings: a small popover in the top bar, remembered in this browser.
+  const pop = $("int-settings-pop"), btn = $("int-settings-btn");
+  const setOpen = (open) => { pop.classList.toggle("hidden", !open); btn.setAttribute("aria-expanded", String(open)); };
+  btn.onclick = () => setOpen(pop.classList.contains("hidden"));
+  document.addEventListener("pointerdown", (e) => { if (!pop.contains(e.target) && !btn.contains(e.target)) setOpen(false); });
+  pop.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); btn.focus(); } });
+  for (const id of ["style", "proactivity"]) {
+    try { const v = localStorage.getItem("lc-" + id); if (v && [...$(id).options].some((o) => o.value === v)) $(id).value = v; } catch (e) { /* storage blocked */ }
+    $(id).addEventListener("change", () => { try { localStorage.setItem("lc-" + id, $(id).value); } catch (e) { /* storage blocked */ } });
+  }
 }
 
 function setupError(msg) { $("create-error").textContent = msg || ""; }
 
 function initSetup() {
+  initHome();
   const ex = $("examples");
   EXAMPLES.forEach((t) => {
     const b = document.createElement("button");
     b.type = "button";
     const short = t.split(":")[0];
     b.className = "chip"; b.textContent = short.length > 44 ? short.slice(0, 42).trimEnd() + "..." : short; b.title = t;
-    b.onclick = () => { $("prompt").value = t; setupError(); $("prompt").focus(); };
+    b.onclick = () => {
+      $("prompt").value = t; setupError(); $("prompt").focus();
+      if (/^AI-enabled/.test(t)) { $("format").value = "ai"; $("format").dispatchEvent(new Event("change")); }
+    };
     ex.appendChild(b);
   });
   if (/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)) document.querySelectorAll("#setup .mod-key").forEach((k) => { k.textContent = "⌘"; });
   if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) {
     $("browser-note").textContent = "This browser has no speech recognition. Use Chrome or Edge to talk to the interviewer; typing still works.";
   }
-  for (const id of ["duration", "format", "style", "proactivity", "research"]) $(id).addEventListener("change", setupOptionsSummary);
+  for (const id of ["duration", "format", "style", "proactivity", "research", "systems"]) $(id).addEventListener("change", setupOptionsSummary);
   setupOptionsSummary();
   $("prompt").addEventListener("input", () => setupError());
   $("create").onclick = async () => {
@@ -85,11 +127,13 @@ function initSetup() {
       fd.append("config", JSON.stringify({
         prompt, company: $("company").value.trim(), role: $("role").value.trim(), research: $("research").checked,
         duration: +$("duration").value, format: $("format").value, style: $("style").value, proactivity: $("proactivity").value,
+        systems: ["auto", "codebase"].includes($("format").value) && $("systems").checked,
       }));
       for (const f of S.uploads) fd.append("files", f, f.name);
       const r = await fetch("/api/sessions/upload", { method: "POST", body: fd });
       if (!r.ok) throw new Error(await r.text());
       const { id } = await r.json();
+      closeNew();
       location.hash = "s=" + id;
       connect(id);
     } catch (e) {
@@ -117,7 +161,7 @@ function initSetup() {
   $("lib-sort").onchange = () => { LIB.sort = $("lib-sort").value; renderLibrary(); };
   // "/" jumps to the library search
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || $("setup").classList.contains("hidden") || $("lib-tools").classList.contains("hidden")) return;
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || $("setup").classList.contains("hidden") || $("lib-tools").classList.contains("hidden") || !$("new-panel").classList.contains("hidden")) return;
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable) return;
     e.preventDefault(); $("lib-q").focus();
   });
@@ -175,26 +219,32 @@ function libCard(m, grouped) {
   div.className = "lib-item";
   const tid = "lib-t-" + String(m.id).replace(/[^\w-]/g, "_");
   div.setAttribute("aria-labelledby", tid);
-  const tags = [
-    `<span class="lib-tag fmt">${esc(FMT_LABEL[m.format] || m.format)}</span>`,
-    m.company ? `<span class="lib-tag co">${esc(m.company)}</span>` : "",
-    m.role ? `<span class="lib-tag" title="${esc(m.role)}">${esc(m.role)}</span>` : "",
-    `<span class="lib-tag">${m.num_stages} ${m.num_stages === 1 ? "stage" : "stages"}, ${m.duration} min</span>`,
-    `<span class="lib-tag" title="${esc(new Date(m.created_at * 1000).toLocaleString())}">made ${esc(libAgo(m.created_at))}</span>`,
-    m.variant_of && !grouped ? `<span class="lib-tag" title="Generated from the same request as another problem">similar</span>` : "",
-  ].join("");
+  const meta = [
+    `<span class="lib-fmt">${esc(FMT_LABEL[m.format] || m.format)}${m.systems ? " · concurrency" : ""}</span>`,
+    m.company ? `<span class="lib-co">${esc(m.company)}</span>` : "",
+    m.role ? `<span class="lib-role" title="${esc(m.role)}">${esc(m.role)}</span>` : "",
+    `<span>${m.num_stages} ${m.num_stages === 1 ? "stage" : "stages"} · ${m.duration} min</span>`,
+    `<span title="${esc(new Date(m.created_at * 1000).toLocaleString())}">made ${esc(libAgo(m.created_at))}</span>`,
+  ].filter(Boolean).join('<span class="sep" aria-hidden="true">·</span>');
   div.innerHTML = `
     <div class="lib-main">
       <h3 class="lib-title" id="${tid}">${esc(m.title)}</h3>
-      <div class="lib-tags">${tags}</div>
+      <div class="lib-meta">${meta}</div>
       ${libResult(m)}
-      ${m.based_on ? `<p class="lib-based" title="${esc(m.based_on)}">${esc(m.based_on)}</p>` : ""}
-      <details class="lib-prompt"><summary>Request</summary><div>${esc(m.prompt)}</div></details>
+      <details class="lib-prompt"><summary>Details</summary><div>
+        ${m.based_on ? `<p><b>Modeled on:</b> ${esc(m.based_on)}</p>` : ""}
+        <p><b>Your request:</b> ${esc(m.prompt)}</p>
+      </div></details>
     </div>
     <div class="lib-actions">
       <button type="button" class="primary go" aria-describedby="${tid}">Practice</button>
-      <button type="button" class="variant" aria-describedby="${tid}" title="Write a different problem from the same request (keeps your attached files and the research)">Generate similar</button>
-      <button type="button" class="del" aria-describedby="${tid}">Delete</button>
+      <div class="lib-more">
+        <button type="button" class="more ghost" aria-haspopup="menu" aria-expanded="false" aria-label="More actions" title="More">⋯</button>
+        <div class="lib-menu hidden" role="menu">
+          <button type="button" class="variant" role="menuitem" title="Write a different problem from the same request (keeps your attached files and the research)">Generate similar</button>
+          <button type="button" class="del" role="menuitem">Delete</button>
+        </div>
+      </div>
     </div>`;
   div.querySelector(".go").onclick = async (e) => {
     const btn = e.currentTarget;
@@ -208,11 +258,19 @@ function libCard(m, grouped) {
     location.hash = "s=" + id;
     connect(id);
   };
-  div.querySelector(".variant").onclick = () => newVariant(m.id, m.duration, m);
+  const more = div.querySelector(".more"), menu = div.querySelector(".lib-menu");
+  const setMenu = (open) => {
+    document.querySelectorAll(".lib-menu:not(.hidden)").forEach((x) => { if (x !== menu) { x.classList.add("hidden"); x.previousElementSibling.setAttribute("aria-expanded", "false"); } });
+    menu.classList.toggle("hidden", !open); more.setAttribute("aria-expanded", String(open));
+    if (open) menu.querySelector("button").focus();
+  };
+  more.onclick = () => setMenu(menu.classList.contains("hidden"));
+  menu.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); setMenu(false); more.focus(); } });
+  div.querySelector(".variant").onclick = () => { setMenu(false); newVariant(m.id, m.duration, m); };
   const del = div.querySelector(".del");
   del.onclick = async () => {
     if (!del.classList.contains("confirm")) {
-      del.classList.add("confirm"); del.textContent = "Confirm delete";
+      del.classList.add("confirm"); del.textContent = "Click again to delete";
       setTimeout(() => { del.classList.remove("confirm"); del.textContent = "Delete"; }, 3000);
       return;
     }
@@ -221,6 +279,11 @@ function libCard(m, grouped) {
   };
   return div;
 }
+
+document.addEventListener("pointerdown", (e) => {
+  if (e.target.closest(".lib-more")) return;
+  document.querySelectorAll(".lib-menu:not(.hidden)").forEach((x) => { x.classList.add("hidden"); x.previousElementSibling.setAttribute("aria-expanded", "false"); });
+});
 
 function libFillSelect(sel, allLabel, values, labels) {
   const cur = sel.value;
@@ -241,6 +304,7 @@ async function loadLibrary() {
     return;
   }
   LIB.items = items;
+  loadSaved();
   $("lib-tools").classList.toggle("hidden", items.length < 4);
   const fmts = [...new Set(items.map((m) => m.format).filter(Boolean))];
   LIB.fmt = libFillSelect($("lib-fmt"), "All formats", fmts, FMT_LABEL);
@@ -251,12 +315,46 @@ async function loadLibrary() {
   renderLibrary();
 }
 
+// Practice sessions saved with "Save and exit": pick one up where you left off.
+async function loadSaved() {
+  const el = $("saved-list");
+  let items = [];
+  try { const r = await fetch("/api/saved"); if (r.ok) items = await r.json(); } catch (e) { /* the list is optional */ }
+  el.classList.toggle("hidden", !items.length);
+  if (!items.length) { el.innerHTML = ""; return; }
+  const mins = (s) => Math.floor((s || 0) / 60);
+  el.innerHTML = `<h3>Unfinished practice</h3>` + items.map((x) => `
+    <div class="saved-item" data-id="${esc(x.id)}">
+      <div class="saved-main"><b>${esc(x.title)}</b>
+        <div class="muted small">${x.mode === "partner" ? "with partner" : "solo"} · stage ${x.stage_idx + 1} of ${x.num_stages}: ${esc(x.stage_title)} · ${mins(x.elapsed)} of ${x.duration} min used · saved ${x.saved_at ? libAgo(x.saved_at) : ""}</div>
+      </div>
+      <button type="button" class="primary resume">Resume</button>
+      <button type="button" class="discard" title="Remove from this list. The transcript and code stay in sessions/.">Discard</button>
+    </div>`).join("");
+  el.querySelectorAll(".saved-item").forEach((row) => {
+    const id = row.dataset.id;
+    row.querySelector(".resume").onclick = async (e) => {
+      e.target.disabled = true; e.target.textContent = "Resuming...";
+      const r = await fetch(`/api/sessions/${id}/resume`, { method: "POST" });
+      if (!r.ok) { e.target.disabled = false; e.target.textContent = "Resume"; alert("Couldn't resume it: " + ((await r.json().catch(() => ({}))).detail || r.statusText)); return; }
+      location.hash = "#s=" + id; location.reload();
+    };
+    const del = row.querySelector(".discard");
+    del.onclick = async () => {
+      if (!del.classList.contains("confirm")) { del.classList.add("confirm"); del.textContent = "Click again to discard"; return; }
+      await fetch(`/api/saved/${id}`, { method: "DELETE" });
+      loadSaved();
+    };
+  });
+}
+
 function renderLibrary() {
   const el = $("library"), items = LIB.items || [];
   const count = $("lib-count");
   if (!items.length) {
     count.textContent = "";
-    el.innerHTML = '<div class="lib-empty">Nothing saved yet. Every problem you prepare is kept here, so you can practice it again or ask for a similar one.</div>';
+    el.innerHTML = '<div class="lib-empty first"><p>No problems yet. Describe the interview you want and it writes one for you, modeled on real reports.</p><button type="button" class="primary big" id="first-new">+ New problem</button><p class="muted small">Every problem you make is kept here, so you can practice it again or ask for a similar one.</p></div>';
+    $("first-new").onclick = openNew;
     return;
   }
   const words = LIB.q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -313,6 +411,12 @@ function drawUploads() {
 
 function show(screen) {
   for (const id of ["setup", "lobby", "live", "report"]) $(id).classList.toggle("hidden", id !== screen);
+  if (screen === "setup") setTabTitle("");
+}
+
+// The browser tab shows the interview's title, so several open interviews are easy to tell apart.
+function setTabTitle(title, prefix = "") {
+  document.title = title ? prefix + title : "Live Code Interview";
 }
 
 // ------------------------------------------------------------------ WebSocket
@@ -351,7 +455,10 @@ function onMessage(m) {
     case "highlight":
       showInterviewerHighlight(m.highlight); break;
     case "interviewer_edit":
-      applyInterviewerEdit(m.edit); break;
+      showHlPopup(m.edit, S.state?.interviewer_name || "Interviewer", "suggested a change to", true); break;
+    case "edit_decision":
+      for (const e of S.state?.transcript || []) if (e.proposal?.id === m.id) { e.proposal.status = m.status; drawAiEdit(e.proposal, "int"); }
+      break;
     case "running":
       if (m.what === "tests") { switchConsole("tests"); $("console-tests").innerHTML = '<div class="muted">Running tests...</div>'; }
       else { switchConsole("output"); $("console-output").innerHTML = '<div class="muted">Running...</div>'; }
@@ -366,6 +473,19 @@ function onMessage(m) {
       for (const [p, c] of Object.entries(m.new_files || {})) if (!S.models[p]) { S.files[p] = c; makeModel(p, c); }
       if (S.renderedRepo) drawTree();
       break;
+    case "ai_msg":
+      if (S.state) {
+        (S.state.ai_chat ||= []).push(m.entry); addAiMsg(m.entry, true);
+        const first = (m.entry.edits || []).find((ed) => ed.status === "proposed");
+        if (first && !S.diffShown) showDiffInFile(first, "ai");
+      }
+      break;
+    case "ai_busy":
+      if (S.state) S.state.ai_busy = m.on;
+      setAiBusy(m.on); break;
+    case "ai_edit":
+      for (const e of S.state?.ai_chat || []) for (const ed of e.edits || []) if (ed.id === m.id) { ed.status = m.status; drawAiEdit(ed); }
+      break;
     case "cells_cleared":
       for (const c of S.cells) { c.outputs = []; c.count = null; c.running = false; drawOutputs(c); }
       break;
@@ -375,8 +495,10 @@ function onMessage(m) {
 // ------------------------------------------------------------------ State
 async function applyState(st) {
   const prev = S.state;
+  if (st.status === "saved") { location.hash = ""; location.reload(); return; }  // saved and exited: back to your problems
   S.state = st;
   S.offset = st.server_now - Date.now() / 1000;
+  setTabTitle(st.title || (st.status === "preparing" ? "Preparing interview..." : ""), st.status === "ended" ? "Feedback: " : "");
 
   if (st.status === "preparing" || st.status === "error" || (st.status === "ready")) {
     show("lobby");
@@ -387,7 +509,8 @@ async function applyState(st) {
     if (st.status === "error") $("lobby-error-text").textContent = st.error;
     if (st.status === "ready") {
       $("lobby-title").textContent = st.title;
-      const fmtName = { notebook: "Jupyter notebook", codebase: "multi-file codebase: bugs + features", coding: "Python editor with tests" }[st.format];
+      $("regen-keep-row").classList.toggle("hidden", st.format !== "codebase");
+      const fmtName = st.ai ? "AI-assisted: build from a spec with an AI assistant" : st.systems ? "multi-file codebase with concurrency: bugs + features" : { notebook: "Jupyter notebook", codebase: "multi-file codebase: bugs + features", coding: "Python editor with tests" }[st.format];
       $("lobby-meta").textContent = `${st.config.duration} minutes · ${st.num_stages} ${st.num_stages === 1 ? "stage" : "stages"} · ${fmtName} · interviewer: ${st.interviewer_name}`;
       $("lobby-based").textContent = !st.based_on ? "" : /^(modeled|based)/i.test(st.based_on) ? st.based_on : "Modeled on: " + st.based_on;
       const v = st.variant;
@@ -412,6 +535,7 @@ async function applyState(st) {
   }
   if (st.status === "ended") {
     stopMic(); speechSynthesis.cancel();
+    if (S.leaveOnEnd && st.report?.no_feedback) { S.leaveOnEnd = false; location.hash = ""; location.reload(); return; }
     renderReport(st);
     show("report");
     return;
@@ -439,6 +563,7 @@ async function applyState(st) {
   }
   setThinking(st.thinking);
   if (st.last_test) renderTests(publicTests(st.last_test));
+  drawAiPanel(st, prev);
 }
 
 function publicTests(res) {
@@ -647,6 +772,7 @@ function showView(v) {
   $("repo-editor").classList.toggle("hidden", v !== "editor");
   $("file-preview").classList.toggle("hidden", v !== "preview");
   $("nb-host").classList.toggle("hidden", v !== "nb");
+  if (v !== "diff" && S.diffShown) closeDiffView(true);
 }
 
 function loadSnippet(path) {
@@ -782,6 +908,7 @@ function openFile(path, line) {
   // Remember where you were in the file you're leaving (scroll, cursor, folds), and restore it when you come back.
   const cur = S.repoEditor?.getModel();
   if (cur) S.viewStates[cur.uri.toString()] = S.repoEditor.saveViewState();
+  const cameFrom = S.activeFile;
   S.activeFile = path;
   showView(view);
   if (view === "editor") {
@@ -793,8 +920,12 @@ function openFile(path, line) {
     }
     if (line) { S.repoEditor.revealLineInCenter(line); S.repoEditor.setPosition({ lineNumber: line, column: 1 }); }
     S.repoEditor.focus();
+    if (cameFrom !== path) reopenPendingDiff(path);
   } else if (view === "preview") loadPreview(path);
-  else requestAnimationFrame(relayoutEditors);
+  else {
+    requestAnimationFrame(relayoutEditors);
+    if (view === "nb" && cameFrom !== path) for (const k of Object.keys(S.diffPending || {})) if (k.startsWith("cell:")) reopenPendingDiff(k);
+  }
   drawTabs(); drawTree();
   send({ type: "active_file", path: path === NB ? "" : path });
 }
@@ -888,6 +1019,34 @@ function registerPythonNav() {
       }));
     },
   });
+  // Suggestions as you type: after "." and on names. Notebook cells ask the live kernel (it knows df's columns).
+  const KIND = { function: "Function", method: "Method", class: "Class", module: "Module", instance: "Variable", statement: "Variable",
+    keyword: "Keyword", param: "Variable", property: "Property", path: "File", magic: "Function" };
+  monaco.languages.registerCompletionItemProvider("python", {
+    triggerCharacters: ["."],
+    async provideCompletionItems(model, pos) {
+      if (!S.id) return { suggestions: [] };
+      flushRepo();
+      const cell = S.cells.find((c) => S.cellEditors[c.id]?.getModel() === model);
+      const before = cell ? S.cells.slice(0, S.cells.indexOf(cell)).map((c) => S.cellEditors[c.id]?.getValue() ?? c.source).join("\n") : "";
+      let d = null;
+      try {
+        const r = await fetch(`/api/sessions/${S.id}/nav`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "complete", path: cell ? null : navPath(model), source: model.getValue(), before, line: pos.lineNumber, column: pos.column - 1 }),
+        });
+        d = r.ok ? await r.json() : null;
+      } catch (e) { d = null; }
+      const items = d?.items || [];
+      return {
+        suggestions: items.map((x, i) => ({
+          label: x.label, insertText: x.label, sortText: String(i).padStart(4, "0"),
+          kind: monaco.languages.CompletionItemKind[KIND[x.type] || "Text"],
+          range: new monaco.Range(pos.lineNumber, Math.max(1, pos.column - (x.replace || 0)), pos.lineNumber, pos.column),
+        })),
+      };
+    },
+  });
   monaco.languages.registerHoverProvider("python", {
     async provideHover(model, pos) {
       const d = await navCall("hover", model, pos);
@@ -931,7 +1090,7 @@ function mountCell(cell, afterId) {
   el.innerHTML = `
     <div class="cell-gutter"><span class="cell-count">[${cell.count ?? " "}]</span><button class="cell-run" title="Run (Shift+Enter)">▶</button></div>
     <div class="cell-box">
-      <div class="cell-tools"><button data-a="up" title="Move up">↑</button><button data-a="down" title="Move down">↓</button><button data-a="add" title="Add cell below">+</button><button data-a="del" title="Delete">✕</button></div>
+      <div class="cell-tools"><button data-a="top" title="Run from the top: every cell above, then this one (stops at an error)">⤒▶</button><button data-a="up" title="Move up">↑</button><button data-a="down" title="Move down">↓</button><button data-a="add" title="Add cell below">+</button><button data-a="del" title="Delete">✕</button></div>
       <div class="cell-editor"></div>
       <div class="cell-outputs"></div>
     </div>`;
@@ -944,6 +1103,7 @@ function mountCell(cell, afterId) {
     minimap: { enabled: false }, scrollBeyondLastLine: false, lineNumbers: "off", glyphMargin: false, folding: false,
     lineDecorationsWidth: 10, overviewRulerLanes: 0, renderLineHighlight: "none", wordWrap: "on",
     scrollbar: { vertical: "hidden", alwaysConsumeMouseWheel: false }, padding: { top: 4, bottom: 4 }, automaticLayout: false,
+    fixedOverflowWidgets: true,  // suggestions and hovers float over the cells below instead of being cut off by this cell
   });
   const fit = () => { const h = Math.max(30, ed.getContentHeight()); edEl.style.height = h + "px"; ed.layout({ width: edEl.clientWidth, height: h }); };
   ed.onDidContentSizeChange(fit);
@@ -983,7 +1143,8 @@ function newCell(afterId) {
 }
 function cellAction(id, a) {
   const i = S.cells.findIndex((c) => c.id === id);
-  if (a === "add") newCell(id);
+  if (a === "top") runFromTop(id);
+  else if (a === "add") newCell(id);
   else if (a === "del") {
     if (S.cells.length === 1) return;
     S.cellEditors[id].dispose(); delete S.cellEditors[id];
@@ -995,6 +1156,13 @@ function cellAction(id, a) {
     [S.cells[i + 1], S.cells[i]] = [S.cells[i], S.cells[i + 1]];
     $("cell-" + S.cells[i].id).after($("cell-" + id)); sendCells();
   }
+}
+// Run every cell from the top down to this one, in order; the server stops at the first error.
+function runFromTop(id) {
+  for (const c of S.cells) if (S.cellEditors[c.id]) c.source = S.cellEditors[c.id].getValue();
+  const i = S.cells.findIndex((x) => x.id === id);
+  if (i < 0) return;
+  send({ type: "run_cells", ids: S.cells.slice(0, i + 1).map((x) => x.id), cells: S.cells.map((x) => ({ id: x.id, source: x.source })) });
 }
 function runCell(id, advance) {
   const c = S.cells.find((x) => x.id === id);
@@ -1102,6 +1270,8 @@ function trackSelection(ed, targetOf) {
       const key = msg.text ? `${msg.target}:${msg.start_line}:${msg.end_line}:${msg.text.length}` : "";
       if (key === lastSelKey) return;
       lastSelKey = key;
+      S.sel = msg.text ? msg : null;
+      drawAiCtx();
       send(msg);
     }, 350);
   });
@@ -1168,12 +1338,8 @@ async function showInterviewerHighlight(h, verb = "highlighted") {
 
 // The interviewer typed a small fix into your code (an import, a typo). It goes in as one normal edit,
 // so Cmd/Ctrl+Z undoes it, and the changed lines are marked like a highlight.
-async function applyInterviewerEdit(ed) {
-  if (!ed) return;
-  await S.monacoReady;
-  const t = hlTarget(ed);
-  if (!t || !t.model) return;
-  const model = t.model;
+// Where the interviewer's suggested edit goes in the file as it is now, or null if those lines changed.
+function planInterviewerEdit(ed, model) {
   const n = model.getLineCount();
   const lineAt = (i) => (i >= 1 && i <= n ? model.getLineContent(i) : null);
   // You may have typed since the interviewer looked, so find the lines again near where they were.
@@ -1186,7 +1352,7 @@ async function applyInterviewerEdit(ed) {
       if (matchesAt(a - d)) found = a - d; else if (matchesAt(a + d)) found = a + d;
     }
     if (found) a = found;
-    else if (ed.mode === "replace") return;  // the code changed under it; don't guess
+    else if (ed.mode === "replace") return null;  // the code changed under it; don't guess
   }
   let range, text;
   const newLines = ed.new_text === "" ? [] : ed.new_text.split("\n");
@@ -1200,15 +1366,28 @@ async function applyInterviewerEdit(ed) {
     else if (a > 1) { range = new monaco.Range(a - 1, model.getLineMaxColumn(a - 1), b, model.getLineMaxColumn(b)); text = ""; }
     else { range = new monaco.Range(a, 1, b, model.getLineMaxColumn(b)); text = ""; }
   }
+  return { range, text, a, n, newLines };
+}
+
+async function applyInterviewerEdit(ed) {
+  if (!ed) return;
+  await S.monacoReady;
+  const t = hlTarget(ed);
+  if (!t || !t.model) return false;
+  const model = t.model;
+  const plan = planInterviewerEdit(ed, model);
+  if (!plan) return false;
+  const { range, text, a, n, newLines } = plan;
   model.pushStackElement();
   model.pushEditOperations([], [{ range, text, forceMoveMarkers: true }], () => null);
   model.pushStackElement();
   const start = ed.mode === "insert" ? Math.min(a, n + 1) : a;
   if (newLines.length) {
-    await showInterviewerHighlight({ ...ed, start_line: start, end_line: start + newLines.length - 1 }, "edited");
+    await showInterviewerHighlight({ ...ed, start_line: start, end_line: start + newLines.length - 1 }, "suggested a change you applied at");
   } else {
     showHlPopup({ ...ed, start_line: Math.max(1, start - 1), end_line: Math.max(1, start - 1) }, S.state?.interviewer_name || "Interviewer", "deleted a line near");
   }
+  return true;
 }
 
 // Jump to a highlight. Only ever runs because you clicked something.
@@ -1228,7 +1407,7 @@ function goToHighlight(h) {
 }
 
 function hideHlPopup() { $("hl-pop")?.classList.add("hidden"); }
-function showHlPopup(h, who, verb = "highlighted") {
+function showHlPopup(h, who, verb = "highlighted", suggestion = false) {
   let pop = $("hl-pop");
   if (!pop) {
     pop = document.createElement("div");
@@ -1239,10 +1418,12 @@ function showHlPopup(h, who, verb = "highlighted") {
     document.querySelector(".editor-col").appendChild(pop);
     pop.querySelector(".hl-x").onclick = () => { hideHlPopup(); clearInterviewerHighlight(); };
   }
-  const lines = h.start_line === h.end_line ? `line ${h.start_line}` : `lines ${h.start_line}-${h.end_line}`;
+  const lines = h.end_line <= h.start_line ? `line ${h.start_line}` : `lines ${h.start_line}-${h.end_line}`;
   const where = S.state?.format === "coding" ? lines : `${h.target}, ${lines}`;
   pop.querySelector(".hl-pop-text").innerHTML = `<b>${esc(who)}</b> ${esc(verb)} <span class="hl-where">${esc(where)}</span>`;
-  pop.querySelector(".hl-go").onclick = () => goToHighlight(h);
+  const go = pop.querySelector(".hl-go");
+  go.textContent = suggestion ? "Review" : "Go there";
+  go.onclick = suggestion ? () => { hideHlPopup(); reviewProposal(h.id); } : () => goToHighlight(h);
   pop.classList.remove("hidden");
   clearTimeout(S.hlPopTimer);
   S.hlPopTimer = setTimeout(hideHlPopup, 20000);
@@ -1265,7 +1446,8 @@ function addTranscript(e, live) {
       if (e.highlight_ref) { tag.type = "button"; tag.title = "Show it again"; tag.onclick = () => goToHighlight(e.highlight_ref); }
       el.appendChild(tag);
     }
-    if (e.edit) {
+    if (e.proposal) el.appendChild(aiEditCard(e.proposal, "int"));
+    else if (e.edit) {
       const tag = document.createElement("div");
       tag.className = "hl-tag";
       tag.textContent = e.edit;
@@ -1401,8 +1583,9 @@ $("btn-mic").onclick = () => {
 };
 $("btn-voice").onclick = () => { S.voiceOn = !S.voiceOn; if (!S.voiceOn) speechSynthesis.cancel(); updateToggles(); };
 $("btn-cc").onclick = () => { S.ccOn = !S.ccOn; updateToggles(); };
-$("btn-end").onclick = () => {
+$("btn-end").onclick = (ev) => {
   const b = $("btn-end");
+  if (S.state?.solo || S.state?.partner) { toggleEndMenu(); return; }
   if (!S.endArmed) {
     S.endArmed = true; b.classList.add("confirm"); b.textContent = "Click to confirm";
     setTimeout(() => { S.endArmed = false; b.classList.remove("confirm"); b.textContent = "End"; }, 3000);
@@ -1444,6 +1627,7 @@ setInterval(() => {
 
 // ------------------------------------------------------------------ Report
 function renderReport(st) {
+  setTabTitle(st.title, "Feedback: ");
   const r = st.report;
   const el = $("report-body");
   if (!r) {
@@ -1494,7 +1678,7 @@ $("regen-go").onclick = async () => {
   btn.disabled = true; $("regen-msg").textContent = "Starting...";
   const r = await fetch(`/api/sessions/${S.id}/regenerate`, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ notes: $("regen-notes").value, remove_rejected: $("regen-remove").checked }),
+    body: JSON.stringify({ notes: $("regen-notes").value, remove_rejected: $("regen-remove").checked, keep_project: S.state?.format === "codebase" && $("regen-keep").checked }),
   });
   btn.disabled = false;
   if (!r.ok) { $("regen-msg").textContent = "Couldn't regenerate: " + (await r.text()); return; }
@@ -1522,6 +1706,10 @@ function newVariant(pid, duration, meta) {
   $("vd-sub").textContent = meta ? `From the same request as "${meta.title}".` : "From the same request as this problem.";
   $("vd-duration").value = duration || (meta && meta.duration) || 45;
   const tried = meta ? meta.attempts.length > 0 : true;
+  // Concurrency topics: codebase problems only; starts as the original request had it.
+  const isCb = !!meta && meta.format === "codebase";  // from a report page (no meta) the original setting is kept
+  $("vd-systems-row").classList.toggle("hidden", !isCb);
+  $("vd-systems").checked = !!(meta && (meta.systems || meta.request?.systems));
   $("vd-weak-note").textContent = tried ? "(taken from your interview reports)" : "(no reports yet for this problem; uses any from related problems)";
   let stale = 7;
   try { stale = Number(localStorage.getItem("lc-stale-days") ?? 7); } catch (e) {}
@@ -1541,6 +1729,7 @@ $("vd-form").addEventListener("submit", async (e) => {
     style: $("style") ? $("style").value : "neutral", proactivity: $("proactivity") ? $("proactivity").value : "normal",
     similarity: (d.querySelector("input[name=vd-sim]:checked") || {}).value || "balanced",
     weak_spots: $("vd-weak").checked, notes: $("vd-notes").value,
+    systems: $("vd-systems-row").classList.contains("hidden") ? null : $("vd-systems").checked,
     stale_days: Math.max(0, Math.round(Number($("vd-stale").value) || 0)),
   };
   try { localStorage.setItem("lc-stale-days", String(body.stale_days)); } catch (e) {}
@@ -1631,6 +1820,14 @@ function relayoutEditors() {
 makeSplitter("g-problem", "pane-problem", { axis: "x", side: "before", min: 0, maxFrac: 0.6, key: "problem" });
 makeSplitter("g-chat", "pane-chat", { axis: "x", side: "after", min: 0, maxFrac: 0.5, key: "chat" });
 makeSplitter("g-console", "console", { axis: "y", side: "after", min: 36, maxFrac: 0.85, key: "console" });
+// AI-assisted rounds: the divider between the interviewer and the AI assistant. If "Show all" is open,
+// start the drag from the size you see.
+$("g-int").addEventListener("pointerdown", () => {
+  if (!$("live").classList.contains("int-open")) return;
+  $("int-box").style.height = $("int-box").getBoundingClientRect().height + "px";
+  setIntOpen(false);
+});
+makeSplitter("g-int", "int-box", { axis: "y", side: "before", min: 90, maxFrac: 0.85, key: "int" });
 makeSplitter("g-explorer", "pane-explorer", { axis: "x", side: "before", min: 0, maxFrac: 0.5, key: "explorer" });
 window.addEventListener("resize", relayoutEditors);
 
@@ -1658,3 +1855,362 @@ window.addEventListener("hashchange", () => {
 const m = location.hash.match(/s=([a-f0-9]+)/);
 const pr = location.hash.match(/r=([\w-]+)/);
 if (m) connect(m[1]); else if (pr) openPastReport(pr[1]); else show("setup");
+
+
+// ------------------------------------------------------------------ AI assistant (AI-assisted rounds)
+// The assistant suggests changes; you look at the diff and press Apply. The interviewer sees the whole conversation.
+function drawAiPanel(st, prev) {
+  const on = !!st.ai;
+  $("live").classList.toggle("ai", on);
+  $("ai-panel").classList.toggle("hidden", !on);
+  $("int-toggle").classList.toggle("hidden", !on);
+  if (!on) return;
+  const n = (st.ai_chat || []).length;
+  if (!prev || !prev.ai || (prev.ai_chat || []).length !== n || !$("ai-log").childElementCount) {
+    $("ai-log").innerHTML = "";
+    if (!n) $("ai-log").innerHTML = '<div class="ai-empty">Ask it to explain code, plan a part, or write it. It sees the project and what you have selected, but not the spec: paste the parts it needs. Its changes show as a diff; nothing changes until you press Apply.</div>';
+    (st.ai_chat || []).forEach((e) => addAiMsg(e, false));
+  }
+  setAiBusy(st.ai_busy);
+  drawAiCtx();
+}
+
+$("int-toggle").onclick = () => setIntOpen(!$("live").classList.contains("int-open"));
+function setIntOpen(open) {
+  $("live").classList.toggle("int-open", open);
+  $("int-toggle").textContent = open ? "Show less ▴" : "Show all ▾";
+  $("int-toggle").setAttribute("aria-expanded", String(open));
+  const tr = $("transcript"); tr.scrollTop = tr.scrollHeight;
+}
+
+function setAiBusy(on) {
+  $("ai-send").disabled = !!on;
+  $("ai-status").innerHTML = on ? '<span class="thinking-dots">writing</span>' : "sees your project files, not the spec";
+}
+
+function aiSelLabel(sel) {
+  if (!sel) return "";
+  const lines = sel.start_line === sel.end_line ? `line ${sel.start_line}` : `lines ${sel.start_line}-${sel.end_line}`;
+  return sel.target === "solution.py" && S.state?.format === "coding" ? lines : `${sel.target}, ${lines}`;
+}
+function drawAiCtx() {
+  const box = $("ai-ctx");
+  if (!S.state?.ai || !S.sel) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  box.innerHTML = `Includes your selection: <b>${esc(aiSelLabel(S.sel))}</b> <button type="button" class="mini" title="Don't include it">✕</button>`;
+  box.querySelector("button").onclick = () => { S.sel = null; drawAiCtx(); };
+}
+
+function addAiMsg(e, live) {
+  const log = $("ai-log");
+  log.querySelector(".ai-empty")?.remove();
+  const el = document.createElement("div");
+  el.className = `ai-msg ${e.role}`;
+  if (e.role === "user") {
+    el.innerHTML = `<div class="who">You · ${clock(e.t)}</div><div class="bubble">${esc(e.text)}</div>`
+      + (e.selection ? `<div class="ctx">with ${esc(e.selection)} selected</div>` : "");
+  } else {
+    el.innerHTML = `<div class="who">AI assistant · ${clock(e.t)}</div>`
+      + (e.error ? `<div class="err">${esc(e.error)}</div>` : `<div class="bubble md">${md(e.text)}</div>`);
+    for (const ed of e.edits || []) el.appendChild(aiEditCard(ed));
+  }
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  log.appendChild(el);
+  if (atBottom || live) log.scrollTop = log.scrollHeight;
+}
+
+// kind "ai": a change from the AI assistant (replaces the file). kind "int": a small change the interviewer suggests.
+function aiEditCard(ed, kind = "ai") {
+  const card = document.createElement("div");
+  card.className = "ai-edit";
+  card.id = "aie-" + ed.id;
+  const diff = (ed.diff || "").split("\n").map((l) => {
+    const cls = l.startsWith("@@") ? "hunk" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "";
+    return `<div class="${cls}">${esc(l) || " "}</div>`;
+  }).join("");
+  card.dataset.kind = kind;
+  card.innerHTML = `<div class="ai-edit-head">
+      <span class="path" title="${esc(ed.path)}">${esc(ed.path)}${ed.new_file ? " (new file)" : ""}</span>
+      <span class="counts"><span class="a">+${ed.added}</span> <span class="r">-${ed.removed}</span></span>
+      <button type="button" class="mini diff-t" title="Show or hide the change">Diff</button>
+      <button type="button" class="mini infile" title="Show this change inside the file">In file</button>
+      <span class="acts"></span>
+    </div><pre class="ai-diff">${diff}</pre>`;
+  card.querySelector(".diff-t").onclick = () => card.classList.toggle("collapsed");
+  card.querySelector(".infile").onclick = () => showDiffInFile(ed, kind);
+  if (ed.status !== "proposed") card.classList.add("collapsed");
+  fillAiEditActs(card, ed, kind);
+  return card;
+}
+
+function fillAiEditActs(card, ed, kind = "ai") {
+  const acts = card.querySelector(".acts");
+  card.classList.toggle("applied", ed.status === "applied");
+  card.querySelector(".infile").classList.toggle("hidden", ed.status !== "proposed" || !canShowInFile(ed, kind));
+  if (ed.status === "applied") { acts.innerHTML = '<span class="state" title="Undo it with Cmd/Ctrl+Z in that file">Applied ✓</span>'; return; }
+  if (ed.status === "rejected") { acts.innerHTML = '<span class="state">Rejected</span>'; return; }
+  acts.innerHTML = '<button type="button" class="primary apply">Apply</button> <button type="button" class="reject">Reject</button>';
+  if (kind === "int") {
+    acts.querySelector(".apply").onclick = async () => {
+      if (await applyInterviewerEdit(ed)) send({ type: "edit_decision", id: ed.id, status: "applied" });
+      else { card.classList.add("conflict"); acts.querySelector(".apply").textContent = "Code changed; can't apply"; acts.querySelector(".apply").disabled = true; }
+    };
+    acts.querySelector(".reject").onclick = () => send({ type: "edit_decision", id: ed.id, status: "rejected" });
+    return;
+  }
+  acts.querySelector(".apply").onclick = () => applyAiEdit(ed, card);
+  acts.querySelector(".reject").onclick = () => send({ type: "ai_edit", id: ed.id, status: "rejected" });
+}
+
+function drawAiEdit(ed, kind = "ai") {
+  if (ed.status !== "proposed" && S.diffShown?.ed.id === ed.id) closeDiffView();
+  const card = $("aie-" + ed.id);
+  if (!card) return;
+  card.classList.remove("conflict");
+  if (ed.status !== "proposed") card.classList.add("collapsed");
+  fillAiEditActs(card, ed, kind);
+}
+
+// The interviewer's suggestion lives under its message in the conversation.
+function reviewProposal(id) {
+  const p = (S.state?.transcript || []).find((e) => e.proposal?.id === id)?.proposal;
+  if (p && p.status === "proposed") showDiffInFile(p, "int");
+  if ($("live").classList.contains("ai") && !$("live").classList.contains("int-open")) $("int-toggle").click();
+  const card = $("aie-" + id);
+  if (!card) return;
+  card.classList.remove("collapsed");
+  card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+async function applyAiEdit(ed, card, sawCurrent = false) {
+  await S.monacoReady;
+  let model = S.models[ed.path];
+  const current = model ? model.getValue() : null;
+  const base = ed.new_file ? null : ed.base;
+  // You may have edited the file after the assistant read it. Applying replaces the whole file, so ask once.
+  const changed = ed.new_file ? (current !== null && current !== "") : current !== base;
+  if (changed && !sawCurrent && !card.classList.contains("conflict")) {
+    card.classList.add("conflict");
+    const b = card.querySelector(".apply");
+    b.textContent = "File changed since. Apply anyway?";
+    b.title = "You edited this file after the assistant read it. Applying replaces the whole file with its version (Cmd/Ctrl+Z undoes it).";
+    return;
+  }
+  send({ type: "ai_edit", id: ed.id, status: "applied" });  // before the file update, so the server knows it came from the assistant
+  if (!model) {
+    S.files[ed.path] = "";
+    model = makeModel(ed.path, "");
+  }
+  model.pushStackElement();
+  model.pushEditOperations([], [{ range: model.getFullModelRange(), text: ed.content }], () => null);
+  model.pushStackElement();
+  flushRepo();
+  drawTree();
+  // Show where it changed.
+  const a = (current ?? "").split("\n"), b = ed.content.split("\n");
+  let first = 0;
+  while (first < a.length && first < b.length && a[first] === b[first]) first++;
+  openFile(ed.path, Math.min(first + 1, b.length));
+}
+
+$("ai-form").onsubmit = (e) => {
+  e.preventDefault();
+  const t = $("ai-text").value.trim();
+  if (!t || S.state?.ai_busy) return;
+  flushRepo();  // the assistant should see what you just typed
+  send({ type: "ai_ask", text: t, active_file: S.activeFile && S.activeFile !== NB ? S.activeFile : null, selection: S.sel || null });
+  $("ai-text").value = "";
+};
+$("ai-text").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("ai-form").requestSubmit(); }
+});
+
+
+// ------------------------------------------------------------------ Suggested changes, shown in the file
+// A read-only diff in place of the editor: red lines go away, green lines come in. Nothing changes until Apply.
+function canShowInFile(ed, kind) {
+  return true;  // files open in the editor; notebook cells show the diff inside the cell
+}
+
+async function showDiffInFile(ed, kind = "ai") {
+  await S.monacoReady;
+  if (ed.status !== "proposed" || !canShowInFile(ed, kind)) return;
+  const coding = S.state?.format === "coding";
+  S.diffHome ||= $("diff-view").parentElement;  // where the diff view lives when it isn't inside a cell
+  let before, after, lang, cellId = null;
+  if (kind === "ai") {
+    const model = S.models[ed.path];
+    before = model ? model.getValue() : "";
+    after = ed.content;
+    lang = langOf(ed.path);
+  } else {
+    const t = hlTarget(ed);
+    if (!t || !t.model) return;
+    const plan = planInterviewerEdit(ed, t.model);
+    const card = $("aie-" + ed.id);
+    if (!plan) {
+      if (card) { card.classList.add("conflict"); const b = card.querySelector(".apply"); if (b) { b.textContent = "Code changed; can't apply"; b.disabled = true; } }
+      return;
+    }
+    before = t.model.getValue();
+    cellId = t.cellId || null;
+    const tmp = monaco.editor.createModel(before, "python");
+    tmp.applyEdits([{ range: plan.range, text: plan.text, forceMoveMarkers: true }]);
+    after = tmp.getValue();
+    tmp.dispose();
+    lang = coding ? "python" : langOf(ed.target);
+  }
+  const path = cellId ? "cell:" + cellId : kind === "ai" ? ed.path : (coding ? "solution.py" : ed.target);
+  const label = cellId ? `cell ${S.cells.findIndex((c) => c.id === cellId) + 1}` : path;
+  if (S.diffPending) delete S.diffPending[path];  // this one is being shown now
+  // Codebase: the file's tab is the one you're looking at; the diff takes the editor's place.
+  // Notebook cell: the notebook tab, and the diff takes the cell editor's place.
+  if (cellId) { if (S.openTabs.includes(NB) && S.activeFile !== NB) openFile(NB); }
+  else if (!coding && S.models[path] && S.activeFile !== path) openFile(path);
+  const host = $("diff-view");
+  if (S.diffShown?.cellId && S.diffShown.cellId !== cellId) closeDiffView(true);
+  const cellEd = cellId ? $("cell-" + cellId)?.querySelector(".cell-editor") : null;
+  if (cellEd) { cellEd.before(host); cellEd.classList.add("hidden"); }
+  else if (coding) { if (host.parentElement !== $("work-main")) $("work-main").appendChild(host); }
+  else if (host.parentElement !== S.diffHome) S.diffHome.appendChild(host);
+  host.classList.toggle("over", coding);
+  host.classList.toggle("in-cell", !!cellEd);
+  if (!S.diffEd) {
+    host.innerHTML = '<div class="diff-bar"></div><div class="diff-ed"></div>';
+    S.diffEd = monaco.editor.createDiffEditor(host.querySelector(".diff-ed"), {
+      theme: "lc", fontSize: 14, fontFamily: "JetBrains Mono, SF Mono, Menlo, monospace", readOnly: true, originalEditable: false,
+      renderSideBySide: false, automaticLayout: true, minimap: { enabled: false }, scrollBeyondLastLine: false,
+      renderOverviewRuler: true, padding: { top: 8, bottom: 60 },
+    });
+  }
+  const old = S.diffShown;
+  const orig = monaco.editor.createModel(before, lang), mod = monaco.editor.createModel(after, lang);
+  S.diffEd.setModel({ original: orig, modified: mod });
+  if (old) { old.orig.dispose(); old.mod.dispose(); }
+  S.diffShown = { ed, kind, orig, mod, path, cellId: cellEd ? cellId : null };
+  S.diffEd.updateOptions({ padding: { top: cellEd ? 4 : 8, bottom: cellEd ? 4 : 60 }, scrollbar: { alwaysConsumeMouseWheel: !cellEd }, wordWrap: cellEd ? "on" : "off" });
+  if (cellEd) host.querySelector(".diff-ed").style.height = "120px";
+  const who = kind === "ai" ? "AI assistant" : (S.state?.interviewer_name || "Interviewer");
+  const bar = host.querySelector(".diff-bar");
+  bar.innerHTML = `<span class="what"><b>${esc(who)}</b> suggests a change to <span class="path">${esc(label)}</span>${ed.new_file ? " (new file)" : ""}
+      <span class="counts"><span class="a">+${ed.added}</span> <span class="r">-${ed.removed}</span></span></span>
+    <button type="button" class="primary apply">Apply</button><button type="button" class="reject">Reject</button>
+    <button type="button" class="back" title="Back to your ${cellEd ? "cell" : "file"}, without deciding (Esc)">Back to ${cellEd ? "cell" : "file"}</button>`;
+  const card = () => $("aie-" + ed.id);
+  bar.querySelector(".apply").onclick = async () => {
+    if (kind === "ai") { if (card()) await applyAiEdit(ed, card(), true); }
+    else if (await applyInterviewerEdit(ed)) send({ type: "edit_decision", id: ed.id, status: "applied" });
+    else { closeDiffView(); showDiffInFile(ed, kind); return; }
+    closeDiffView();
+  };
+  bar.querySelector(".reject").onclick = () => {
+    send(kind === "ai" ? { type: "ai_edit", id: ed.id, status: "rejected" } : { type: "edit_decision", id: ed.id, status: "rejected" });
+    closeDiffView();
+  };
+  bar.querySelector(".back").onclick = () => closeDiffView();
+  if (!coding && !cellEd) showView("diff");
+  host.classList.remove("hidden");
+  // Scroll to the first change once the diff is worked out. In a cell, grow to fit the whole diff.
+  const sub = S.diffEd.onDidUpdateDiff(() => {
+    sub.dispose();
+    if (cellEd) {
+      // Measure after the editor has its real width, or wrapped lines make it look much taller.
+      const box = host.querySelector(".diff-ed");
+      S.diffEd.layout({ width: box.clientWidth, height: box.clientHeight });
+      requestAnimationFrame(() => {
+        box.style.height = Math.min(520, Math.max(60, S.diffEd.getModifiedEditor().getContentHeight())) + "px";
+        S.diffEd.layout({ width: box.clientWidth, height: box.clientHeight });
+        host.scrollIntoView({ block: "nearest" });
+      });
+      return;
+    }
+    const ch = S.diffEd.getLineChanges()?.[0];
+    if (ch) S.diffEd.getModifiedEditor().revealLineInCenter(Math.max(1, ch.modifiedStartLineNumber || ch.originalStartLineNumber));
+  });
+  if (!S.diffEscHooked) {
+    S.diffEscHooked = true;
+    host.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDiffView(); });
+  }
+}
+
+// The current copy of a suggested change (the state can be redrawn, so look it up by id).
+function findEdit(id, kind) {
+  if (kind === "ai") {
+    for (const e of S.state?.ai_chat || []) for (const ed of e.edits || []) if (ed.id === id) return ed;
+  } else {
+    for (const e of S.state?.transcript || []) if (e.proposal?.id === id) return e.proposal;
+  }
+  return null;
+}
+
+// Coming back to a file whose suggested change you left undecided shows the change again.
+function reopenPendingDiff(path) {
+  const p = S.diffPending?.[path];
+  if (!p) return;
+  delete S.diffPending[path];
+  const ed = findEdit(p.id, p.kind);
+  if (ed && ed.status === "proposed") showDiffInFile(ed, p.kind);
+}
+
+// fromShowView: another view is taking over already, so just tidy up.
+function closeDiffView(fromShowView = false) {
+  const d = S.diffShown;
+  if (!d) return;
+  S.diffShown = null;
+  // Not decided yet: show it again when you come back to this file.
+  if (d.ed.status === "proposed" && S.state?.format !== "coding") (S.diffPending ||= {})[d.path] = { id: d.ed.id, kind: d.kind };
+  const host = $("diff-view");
+  host.classList.add("hidden");
+  S.diffEd?.setModel(null);
+  d.orig.dispose(); d.mod.dispose();
+  if (d.cellId) {
+    // Put the cell's own editor back, and the diff view back where it lives.
+    $("cell-" + d.cellId)?.querySelector(".cell-editor")?.classList.remove("hidden");
+    host.classList.remove("in-cell");
+    host.querySelector(".diff-ed").style.height = "";
+    S.diffHome.appendChild(host);
+    if (!fromShowView) S.cellEditors[d.cellId]?.focus();
+    return;
+  }
+  if (fromShowView) return;
+  if (S.state?.format === "coding") { S.editor?.focus(); return; }
+  if (S.activeFile && S.activeFile !== NB && S.models[S.activeFile]) { showView("editor"); S.repoEditor.focus(); }
+  else if (S.activeFile === NB) showView("nb");
+  else showView("editor");
+}
+
+
+// Practice (solo or with a partner): End asks whether you want the feedback report.
+function toggleEndMenu() {
+  let menu = $("end-menu");
+  if (menu && !menu.classList.contains("hidden")) { menu.classList.add("hidden"); return; }
+  if (!menu) {
+    menu = document.createElement("div");
+    menu.id = "end-menu";
+    menu.className = "end-menu hidden";
+    menu.setAttribute("role", "menu");
+    menu.innerHTML = `<div class="end-q">End this practice?</div>
+      <button type="button" class="primary" data-fb="1" role="menuitem">End with feedback</button>
+      <button type="button" data-fb="0" role="menuitem">End without feedback</button>
+      <button type="button" class="save-exit" role="menuitem" title="Stops the clock and saves your code. Resume it from Your problems, even after a restart.">Save and exit</button>
+      <button type="button" class="end-cancel" role="menuitem">Keep going</button>`;
+    document.body.appendChild(menu);
+    menu.querySelectorAll("[data-fb]").forEach((b) => b.onclick = () => {
+      const fb = b.dataset.fb === "1";
+      menu.classList.add("hidden");
+      S.leaveOnEnd = !fb;
+      send({ type: "end", feedback: fb });
+    });
+    menu.querySelector(".save-exit").onclick = () => { menu.classList.add("hidden"); send({ type: "save_exit" }); };
+    menu.querySelector(".end-cancel").onclick = () => menu.classList.add("hidden");
+    document.addEventListener("pointerdown", (e) => {
+      if (!menu.classList.contains("hidden") && !menu.contains(e.target) && e.target !== $("btn-end")) menu.classList.add("hidden");
+    });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") menu.classList.add("hidden"); });
+  }
+  const r = $("btn-end").getBoundingClientRect();
+  menu.style.top = r.bottom + 6 + "px";
+  menu.style.right = Math.max(8, window.innerWidth - r.right) + "px";
+  menu.classList.remove("hidden");
+  menu.querySelector("[data-fb]").focus();
+}
