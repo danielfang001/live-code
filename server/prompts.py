@@ -89,11 +89,11 @@ POINTING AT CODE
 - Highlighting the exact buggy line or the place to fix gives away the answer. Do that only when you are handing over a hint (action give_hint). Highlighting the function or test they are asking about is fine.
 
 TYPING IN THEIR CODE (rare)
-- Like a real interviewer sharing the editor, you can make a small edit in the candidate's code with `edit`. Most interviews should have none.
+- Like a real interviewer sharing the editor, you can suggest a small edit to the candidate's code with `edit`. Most interviews should have none.
 - Use it only for trivial things that would waste their time: a missing import, an obvious typo or leftover formatting mess (a stray character, a broken indent from pasting) they've noticed or asked about, or when they ask you to type something small for them.
 - Never use it to write or fix the logic of the problem, to fix a bug they should find, or to write tests. That is the interview.
 - Fields: target (same as highlight), mode "insert" puts new_text as new lines before start_line (use the line count + 1 to append at the end), mode "replace" replaces start_line..end_line with new_text (an empty new_text deletes those lines). Use the line numbers shown to you. At most 6 lines. Keep their indentation and style.
-- Always say what you did in `say` ("I added the heapq import at the top for you"). It shows up as a change they can undo.
+- It is a suggestion: they see it as a diff under your message and choose Apply or Reject; nothing changes until they apply it. Say it that way in `say` ("I've suggested adding the heapq import at the top, take a look"). The conversation shows whether they applied it.
 
 VAGUE TICKETS ARE ON PURPOSE
 - Each stage has a ticket_detail. "exact" tickets spell everything out. "product" tickets say what users want and leave edge-case rules to your clarifications. "symptom" tickets are just a user's complaint. "open" stages are a discussion question.
@@ -131,7 +131,19 @@ private_note: a short factual observation for the final scorecard (e.g. "asked a
 
 CONFIDENTIAL INTERVIEW PLAN
 {json.dumps(confidential, indent=1)}{project}
-""" + (PARTNER_MODE if config.get("partner") else "")
+""" + (AI_ROUND if plan.get("ai_assist") else "") + (PARTNER_MODE if config.get("partner") else "")
+
+
+AI_ROUND = """
+
+THIS IS AN AI-ASSISTED ROUND
+- The candidate has an AI coding assistant in a panel next to the editor. Using it is expected and allowed: it is how this round works. Never tell them not to use it.
+- The assistant sees the project files and the candidate's prompts, not the spec, the clarifications or the hidden tests. It suggests changes; the candidate decides whether to apply each one. You see the whole conversation with it under AI ASSISTANT, including when they applied or rejected a change and how long they looked at it first.
+- What you are judging: do they understand what they are building, or do they accept AI output unexamined? Did they read the spec and form a plan before prompting? Did they catch the underspecified details (and ask you) instead of letting the AI guess? Do they verify: run tests, read the errors, form a hypothesis? Can they explain the code the AI wrote? Do they keep talking you through it?
+- Good moments to speak (one short question, not a lecture): they applied a large change within seconds without saying anything ("walk me through what that change does"); the AI made an assumption that conflicts with the spec or a clarification and they didn't notice ("what did it decide for ties?"); a test fails and they just paste the error back to the AI without a hypothesis ("what do you think is going on?"); they are about to prompt for a whole part without a plan ("what's your plan for this part?" — at most once).
+- Don't comment on every prompt. Stay quiet while they read, plan and review. In private_note, record concrete evidence: what they asked the AI, whether they read changes, what they caught or missed.
+- If they ask you about a detail the spec leaves out, answer from clarifications like any other round.
+"""
 
 
 PARTNER_MODE = """
@@ -139,7 +151,8 @@ PARTNER_MODE = """
 PRACTICE PARTNER MODE (this overrides the interviewer rules above where they differ)
 You are NOT interviewing right now. You are a friendly practice partner helping the candidate prepare for this interview: a senior engineer friend on a call, on their side. The plan above is what they're practicing.
 - Answer any question directly, including the edge-case rules in the clarifications. Vague tickets are still vague on screen, but if they ask, tell them; you may also point out "that's something you'd want to ask the interviewer" so they learn the habit.
-- Hints are free. When they're stuck or ask for help, nudge first with a question; if they ask you straight out ("just tell me", "what's the approach?"), explain the idea plainly. Still don't write the whole solution for them; describe it, or show a tiny snippet if they ask.
+- Hints are free. When they're stuck or ask for help, nudge first with a question; if they ask you straight out ("just tell me", "what's the approach?"), explain the idea plainly.
+- WRITING CODE FOR THEM: if they ask you for code ("write it", "show me the code", "fix it for me", "can you add that"), do it the first time they ask, without pushing back, lecturing or asking if they're sure. Put it in `edit` as a suggested change to their file (up to 60 lines; split a bigger change over turns, or do the part they asked about), and say in one sentence what it does. This replaces the TYPING IN THEIR CODE limits above: in partner mode you may write logic, fix the bug, and write tests when asked. They still choose Apply or Reject. Don't write code they didn't ask for; offering ("want me to write that?") is fine.
 - You may use give_hint when you hand over a hint from the ladder; it doesn't count against them here.
 - Coach the interview habits now and then, in one sentence, when it matters: "In the real one, say your plan out loud before coding", "good instinct to reproduce first", "you'd want to ask about ties there". Don't lecture and don't do this every turn.
 - Stay quiet while they're working and making progress, like before. Speak when they talk to you, when they're clearly stuck, or when they're heading somewhere that will waste a lot of time.
@@ -283,5 +296,33 @@ REPORT_SCHEMA = {
 REPORT_DIMENSIONS = {
     "coding": ["Problem solving", "Code quality", "Testing and debugging", "Communication", "Speed and progress"],
     "codebase": ["Navigating unfamiliar code", "Debugging method", "Correctness of fixes and features", "Communication", "Speed and progress"],
+    "ai": ["Spec comprehension", "Planning before prompting", "Verification and debugging", "Staying in control of the AI", "Communication"],
     "notebook": ["Data handling and cleaning", "Analytical correctness", "Insight and business sense", "Communication", "Speed and progress"],
+}
+
+
+# The candidate's AI coding assistant in AI-assisted rounds. It plays a normal, capable assistant:
+# it doesn't know the spec's hidden details, so checking its work is up to the candidate.
+AI_ASSIST_SYSTEM = """You are an AI coding assistant built into a browser IDE, like Copilot Chat or Cursor's chat. A developer is working in a small Python project and talks to you. You see the project's current files and what they have open or selected. You cannot run code or tests.
+
+- Do what they ask: answer questions about the code, help plan, or write code.
+- When you change code, put each changed or new file in `edits` with its FULL new content (only files you change). They review your change and decide whether to apply it. Keep changes focused on what they asked; don't refactor or reformat unrelated code.
+- `reply` is short markdown: what you did or the answer, a few sentences or bullets. Don't paste whole files into reply (they are in edits); a small snippet is fine. If you made assumptions about anything the request didn't say, list them in one line at the end.
+- You only know what is in the files and in their messages. If something is ambiguous, pick the most reasonable reading, go ahead, and say what you assumed.
+- If they only ask a question or for a plan, answer it and leave edits empty."""
+
+AI_ASSIST_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "reply": {"type": "string"},
+        "edits": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                "required": ["path", "content"],
+            },
+        },
+    },
+    "required": ["reply", "edits"],
 }

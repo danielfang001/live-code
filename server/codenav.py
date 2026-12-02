@@ -74,6 +74,12 @@ def _nav(root: Path, files, action: str, path, source: str, line: int, column: i
             out.append({"path": rel, "line": n.line, "column": n.column, "length": len(n.name)})
         return {"results": out[:300]}
 
+    if action == "complete":
+        out = []
+        for c in script.complete(line, column)[:300]:
+            out.append({"label": c.name, "type": c.type, "replace": len(c.name) - len(c.complete)})
+        return {"items": out}
+
     if action == "hover":
         names = script.help(line, column) or script.infer(line, column)
         if not names:

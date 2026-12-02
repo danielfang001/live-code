@@ -13,8 +13,10 @@ TURN_EFFORT = os.environ.get("LIVECODE_TURN_EFFORT", "low")
 PLAN_MODEL = os.environ.get("LIVECODE_PLAN_MODEL", "opus")
 REPORT_MODEL = os.environ.get("LIVECODE_REPORT_MODEL", "opus")
 PLAN_EFFORT = os.environ.get("LIVECODE_PLAN_EFFORT", "low") or None
-PLAN_TIMEOUT = float(os.environ.get("LIVECODE_PLAN_TIMEOUT", "600"))
+PLAN_TIMEOUT = float(os.environ.get("LIVECODE_PLAN_TIMEOUT", "900"))  # a 1000-1500 line codebase takes a while to write
 FALLBACK_PLAN_MODEL = os.environ.get("LIVECODE_FALLBACK_PLAN_MODEL", "sonnet")
+AI_MODEL = os.environ.get("LIVECODE_AI_MODEL", "sonnet")  # the candidate's AI assistant in AI-assisted rounds
+AI_EFFORT = os.environ.get("LIVECODE_AI_EFFORT", "low") or None
 RESEARCH_MODEL = os.environ.get("LIVECODE_RESEARCH_MODEL", "sonnet")
 
 
@@ -57,6 +59,8 @@ async def ask_json(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         cwd=cwd,
+        # A whole codebase problem in one answer can pass the default output limit.
+        env={**os.environ, "CLAUDE_CODE_MAX_OUTPUT_TOKENS": os.environ.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "64000")},
     )
     try:
         out, err = await asyncio.wait_for(proc.communicate(prompt.encode()), timeout)

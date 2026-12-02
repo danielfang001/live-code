@@ -5,6 +5,7 @@ from pathlib import Path
 
 DATA_EXT = {".csv", ".tsv", ".xlsx", ".xls", ".json", ".jsonl", ".parquet", ".feather"}
 TEXT_EXT = {".py", ".md", ".sql", ".txt", ".yaml", ".yml", ".toml", ".cfg", ".ini"}
+RAW_EXT = {".log", ".pcap", ".pcapng"}  # uploaded raw data the candidate parses (.txt stays as notes)
 SKIP_DIRS = {"__pycache__", ".ipynb_checkpoints", ".verify", ".git", ".venv"}
 MAX_TEXT = 200_000
 
@@ -112,12 +113,12 @@ def describe_table(p: Path) -> str:
 
 
 def copy_data(src_dir: Path, workdir: Path) -> list[str]:
-    """Copies data files (CSV, Excel, JSON, Parquet) from src_dir into workdir/data/."""
+    """Copies data files (CSV, Excel, JSON, Parquet, raw logs and captures) from src_dir into workdir/data/."""
     if not src_dir.exists():
         return []
     copied = []
     for f in sorted(src_dir.iterdir()):
-        if f.is_file() and f.suffix.lower() in DATA_EXT:
+        if f.is_file() and f.suffix.lower() in DATA_EXT | RAW_EXT:
             (workdir / "data").mkdir(parents=True, exist_ok=True)
             shutil.copy2(f, workdir / "data" / f.name)
             copied.append(f"data/{f.name}")

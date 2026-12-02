@@ -12,87 +12,108 @@
 </head>
 <body>
 
-<!-- 1. Setup -->
+<!-- 1. Home: your problems; "New problem" opens the form -->
 <div id="setup" class="screen">
-  <div class="setup-grid">
-  <div class="setup-card new-card">
+  <header class="home-bar">
     <div class="brand"><span class="dot"></span> Live Code Interview</div>
-    <h1 id="setup-title">What interview do you want to practice?</h1>
-    <textarea id="prompt" rows="4" aria-labelledby="setup-title" aria-describedby="prompt-hint" placeholder="e.g. Onsite bug squash round, or: CodeSignal industry coding assessment, 4 progressive levels"></textarea>
-    <div class="chips" id="examples" aria-label="Example requests"><span class="chips-lead">Try</span></div>
-    <div class="row su-who">
-      <label><span>Company <span class="opt">optional</span></span>
-        <input type="text" id="company" placeholder="e.g. Stripe" autocomplete="organization">
-      </label>
-      <label><span>Role or level <span class="opt">optional</span></span>
-        <input type="text" id="role" placeholder="e.g. Software Engineer, new grad">
-      </label>
+    <div class="home-actions">
+      <div class="int-settings">
+        <button type="button" id="int-settings-btn" class="ghost" aria-expanded="false" aria-controls="int-settings-pop" title="How the interviewer behaves, for new problems and for practicing saved ones"><span id="int-settings-sum">Neutral interviewer</span> <span class="caret" aria-hidden="true"></span></button>
+        <div id="int-settings-pop" class="int-settings-pop hidden" role="dialog" aria-label="Interviewer settings">
+          <label>Interviewer
+            <select id="style">
+              <option value="friendly">Friendly</option>
+              <option value="neutral" selected>Neutral</option>
+              <option value="tough">Tough</option>
+            </select>
+          </label>
+          <label>Speaks up
+            <select id="proactivity">
+              <option value="low">Rarely</option>
+              <option value="normal" selected>Sometimes</option>
+              <option value="high">Often</option>
+            </select>
+          </label>
+          <p class="muted small">Used for new problems and when you practice a saved one.</p>
+        </div>
+      </div>
+      <button type="button" id="new-btn" class="primary">+ New problem</button>
     </div>
-    <div class="dropzone" id="dropzone">
-      <input type="file" id="files" multiple hidden>
-      <span>Attach a job description, recruiter email, notes or screenshots. <button type="button" class="linkish" id="pick-files">Choose files</button> or drop them here.</span>
-      <ul id="file-list"></ul>
-    </div>
-    <details class="su-options" id="su-options">
-      <summary><span class="su-options-name">Interview settings</span> <span class="su-options-sum" id="su-options-sum"></span></summary>
-      <div class="row su-selects">
-        <label>Length
-          <select id="duration">
-            <option value="30">30 min</option>
-            <option value="45" selected>45 min</option>
-            <option value="60">60 min</option>
-            <option value="75">75 min</option>
-            <option value="90">90 min</option>
-            <option value="120">2 hours</option>
+  </header>
+
+  <main class="home-main">
+    <section id="library-card" class="library-card" aria-labelledby="lib-title">
+      <div id="saved-list" class="saved-list hidden" aria-label="Unfinished practice"></div>
+      <div class="lib-head">
+        <h2 id="lib-title">Your problems</h2><span class="muted small" id="lib-count"></span>
+        <div class="lib-tools hidden" id="lib-tools">
+          <input type="search" id="lib-q" placeholder="Search" aria-label="Search your problems" aria-keyshortcuts="/">
+          <select id="lib-fmt" aria-label="Filter by format"></select>
+          <select id="lib-co" aria-label="Filter by company"></select>
+          <select id="lib-sort" aria-label="Sort problems">
+            <option value="recent">Recent activity</option>
+            <option value="new">Newest first</option>
+            <option value="todo">Not practiced first</option>
           </select>
+        </div>
+      </div>
+      <div id="library" aria-live="polite"><div class="muted lib-empty">Loading your problems...</div></div>
+    </section>
+  </main>
+
+  <div id="new-panel" class="new-panel hidden">
+    <div class="new-backdrop" id="new-backdrop"></div>
+    <div class="setup-card new-card" role="dialog" aria-modal="true" aria-labelledby="setup-title">
+      <button type="button" class="new-close" id="new-close" aria-label="Close" title="Close (Esc). What you typed is kept.">✕</button>
+      <h1 id="setup-title">What interview do you want to practice?</h1>
+      <textarea id="prompt" rows="3" aria-labelledby="setup-title" aria-describedby="prompt-hint" placeholder="e.g. Onsite bug squash round, or: CodeSignal industry coding assessment, 4 progressive levels"></textarea>
+      <div class="chips" id="examples" aria-label="Example requests"><span class="chips-lead">Try</span></div>
+      <div class="row su-who">
+        <label><span>Company <span class="opt">optional</span></span>
+          <input type="text" id="company" placeholder="e.g. Stripe" autocomplete="organization">
         </label>
-        <label>Format
-          <select id="format">
-            <option value="auto">Pick for me</option>
-            <option value="coding">Algorithm / single file + tests</option>
-            <option value="codebase">Codebase: fix bugs + add features</option>
-            <option value="notebook">Jupyter notebook (data)</option>
-          </select>
-        </label>
-        <label>Interviewer
-          <select id="style">
-            <option value="friendly">Friendly</option>
-            <option value="neutral" selected>Neutral</option>
-            <option value="tough">Tough</option>
-          </select>
-        </label>
-        <label>Speaks up
-          <select id="proactivity">
-            <option value="low">Rarely</option>
-            <option value="normal" selected>Sometimes</option>
-            <option value="high">Often</option>
-          </select>
+        <label><span>Role or level <span class="opt">optional</span></span>
+          <input type="text" id="role" placeholder="e.g. Software Engineer, new grad">
         </label>
       </div>
-      <label class="check research-check"><input type="checkbox" id="research" checked> Research real interview reports for this company and role first (adds 1-2 min)</label>
-      <p class="muted small su-note">Interviewer and Speaks up also apply when you practice a saved problem.</p>
-    </details>
-    <div class="su-go">
-      <button id="create" class="primary big">Prepare interview</button>
-      <span class="muted small" id="prompt-hint"><kbd class="mod-key">Ctrl</kbd> <kbd>Enter</kbd> from the text box. Takes 2-4 minutes.</span>
+      <div class="dropzone" id="dropzone">
+        <input type="file" id="files" multiple hidden>
+        <span>Attach a job description, recruiter email or notes. <button type="button" class="linkish" id="pick-files">Choose files</button> or drop them here.</span>
+        <ul id="file-list"></ul>
+      </div>
+      <details class="su-options" id="su-options">
+        <summary><span class="su-options-name">Options</span> <span class="su-options-sum" id="su-options-sum"></span></summary>
+        <div class="row su-selects">
+          <label>Length
+            <select id="duration">
+              <option value="30">30 min</option>
+              <option value="45" selected>45 min</option>
+              <option value="60">60 min</option>
+              <option value="75">75 min</option>
+              <option value="90">90 min</option>
+              <option value="120">2 hours</option>
+            </select>
+          </label>
+          <label>Format
+            <select id="format">
+              <option value="auto">Pick for me</option>
+              <option value="coding">Algorithm / single file + tests</option>
+              <option value="codebase">Codebase: fix bugs + add features</option>
+              <option value="ai">AI-assisted: build from a spec with an AI assistant</option>
+              <option value="notebook">Jupyter notebook (data)</option>
+            </select>
+          </label>
+        </div>
+        <label class="check research-check"><input type="checkbox" id="research" checked> Research real interview reports first (adds 1-2 min)</label>
+        <label class="check research-check" id="systems-row"><input type="checkbox" id="systems"> Include concurrency and systems topics (codebase only)</label>
+      </details>
+      <div class="su-go">
+        <button id="create" class="primary big">Prepare interview</button>
+        <span class="muted small" id="prompt-hint">Takes 2-4 minutes · <kbd class="mod-key">Ctrl</kbd> <kbd>Enter</kbd></span>
+      </div>
+      <p class="su-error" id="create-error" role="alert"></p>
+      <p class="muted small" id="browser-note"></p>
     </div>
-    <p class="su-error" id="create-error" role="alert"></p>
-    <p class="muted small" id="browser-note"></p>
-  </div>
-  <section class="setup-card library-card" id="library-card" aria-labelledby="lib-title">
-    <div class="lib-head"><h2 id="lib-title">Your problems</h2><span class="muted small" id="lib-count"></span></div>
-    <div class="lib-tools hidden" id="lib-tools">
-      <input type="search" id="lib-q" placeholder="Search titles, companies, requests" aria-label="Search your problems" aria-keyshortcuts="/">
-      <select id="lib-fmt" aria-label="Filter by format"></select>
-      <select id="lib-co" aria-label="Filter by company"></select>
-      <select id="lib-sort" aria-label="Sort problems">
-        <option value="recent">Recent activity</option>
-        <option value="new">Newest first</option>
-        <option value="todo">Not practiced first</option>
-      </select>
-    </div>
-    <div id="library" aria-live="polite"><div class="muted lib-empty">Loading your problems...</div></div>
-  </section>
   </div>
 </div>
 
@@ -127,6 +148,7 @@
         <summary>Not the problem you want? Regenerate it</summary>
         <label for="regen-notes" class="small">What should be different? (optional)</label>
         <textarea id="regen-notes" rows="3" placeholder="e.g. Too close to the digestd problem I did last time. Use a different kind of bug, and make ticket 2 a feature with an API."></textarea>
+        <label class="check small" id="regen-keep-row"><input type="checkbox" id="regen-keep" checked> Keep the same codebase, write new tickets and bugs (faster)</label>
         <label class="check small"><input type="checkbox" id="regen-remove" checked> Remove this one from Your problems</label>
         <div class="regen-actions"><button type="button" id="regen-go">Regenerate</button><span class="muted small" id="regen-msg" role="status"></span></div>
       </details>
@@ -175,6 +197,7 @@
             <div id="repo-editor" class="repo-editor"></div>
             <div id="file-preview" class="file-preview hidden"></div>
             <div id="nb-host" class="nb-host hidden"></div>
+            <div id="diff-view" class="diff-view hidden"></div>
           </div>
         </div>
         <div id="editor" class="editor hidden"></div>
@@ -208,18 +231,33 @@
     <div class="gutter v" id="g-chat" title="Drag to resize · double-click to reset"></div>
 
     <aside class="panel chat" id="pane-chat">
-      <div class="chat-head">
-        <div class="avatar" id="int-avatar">?</div>
-        <div>
-          <div id="int-name">Interviewer</div>
-          <div class="muted small" id="int-status">watching</div>
+      <div class="int-box" id="int-box">
+        <div class="chat-head">
+          <div class="avatar" id="int-avatar">?</div>
+          <div class="int-who">
+            <div id="int-name">Interviewer</div>
+            <div class="muted small" id="int-status">watching</div>
+          </div>
+          <button type="button" class="mini int-toggle hidden" id="int-toggle" aria-expanded="false" title="Show the whole conversation with the interviewer">Show all ▾</button>
         </div>
+        <div class="transcript" id="transcript"></div>
+        <form class="chat-input" id="chat-form">
+          <textarea id="chat-text" rows="2" placeholder="Type to the interviewer (Enter to send)"></textarea>
+          <button class="primary" type="submit">Send</button>
+        </form>
       </div>
-      <div class="transcript" id="transcript"></div>
-      <form class="chat-input" id="chat-form">
-        <textarea id="chat-text" rows="2" placeholder="Type to the interviewer (Enter to send)"></textarea>
-        <button class="primary" type="submit">Send</button>
-      </form>
+      <div class="gutter h" id="g-int" title="Drag to resize · double-click to reset"></div>
+      <section class="ai-panel hidden" id="ai-panel" aria-label="AI assistant">
+        <div class="ai-head"><span class="ai-badge">AI</span> <b>AI assistant</b> <span class="muted small" id="ai-status">sees your project files, not the spec</span></div>
+        <div class="ai-log" id="ai-log" aria-live="polite"></div>
+        <form class="ai-input" id="ai-form">
+          <div class="ai-ctx hidden" id="ai-ctx"></div>
+          <div class="ai-row">
+            <textarea id="ai-text" rows="3" placeholder="Ask the AI assistant (Enter to send, Shift+Enter for a new line)"></textarea>
+            <button class="primary" type="submit" id="ai-send">Ask</button>
+          </div>
+        </form>
+      </section>
     </aside>
   </main>
   <div id="ending" class="modal hidden"><div class="modal-card"><div class="spinner"></div><h2>Writing your feedback...</h2><p class="muted">About a minute.</p></div></div>
@@ -239,6 +277,7 @@
       <label class="vd-mode"><input type="radio" name="vd-sim" value="different">
         <span><b>Very different</b><br><span class="muted">As much new ground as possible: new domain, task types, bug kinds and stage order.</span></span></label>
     </fieldset>
+    <label class="check" id="vd-systems-row"><input type="checkbox" id="vd-systems"> <span>Include concurrency and systems topics <span class="muted small">(threads, futures, asyncio, subprocesses, graphs)</span></span></label>
     <label class="check"><input type="checkbox" id="vd-weak" checked> <span>Include one stage that drills my weak spots <span class="muted small" id="vd-weak-note"></span></span></label>
     <label class="vd-field">Anything specific? <span class="muted small">optional</span>
       <textarea id="vd-notes" rows="2" placeholder="e.g. more pagination and off-by-one bugs, or a harder feature ticket"></textarea></label>

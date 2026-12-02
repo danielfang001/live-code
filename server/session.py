@@ -1,6 +1,7 @@
 """One interview session: state, event triggers, the interviewer loop, and the report."""
 
 import asyncio
+import difflib
 import json
 import logging
 import re
@@ -44,9 +45,9 @@ def looks_like_question(text: str) -> bool:
 
 
 class Session:
-    def __init__(self, root: Path, config: dict):
-        self.id = uuid.uuid4().hex[:10]
-        self.dir = root / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.id}"
+    def __init__(self, root: Path, config: dict, existing: Path | None = None):
+        self.id = existing.name.rsplit("-", 1)[-1] if existing else uuid.uuid4().hex[:10]
+        self.dir = existing or root / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.id}"
         self.workdir = self.dir / "work"
         self.workdir.mkdir(parents=True, exist_ok=True)
         self.config = config
@@ -97,12 +98,19 @@ class Session:
         self.tasks: list[asyncio.Task] = []
         self.sockets: set = set()
         self.report: dict | None = None
+        self.ai_chat: list[dict] = []  # AI-assisted rounds: the candidate's conversation with their AI assistant
+        self.ai_busy = False
+        self.last_ai_at = 0.0
 
     # ------------------------------------------------------------------ helpers
 
     @property
     def fmt(self) -> str:
         return self.plan["format"] if self.plan else "coding"
+
+    @property
+    def ai(self) -> bool:
+        return bool(self.plan and self.plan.get("ai_assist"))
 
     @property
     def stage(self) -> dict:
@@ -196,7 +204,7 @@ class Session:
         tests = self.tests_in_scope()
         if tests:
             if self.fmt == "codebase":
-                res = await runner.run_tests(self.workdir, None, tests, files=self.files)
+                res = await runner.run_tests(self.workdir, None, tests, test_timeout=planner.test_timeout(self.plan), files=self.files)
             else:
                 res = await runner.run_tests(self.workdir, self.code, tests)
             for r, t in zip(res["results"], tests):
@@ -294,6 +302,10 @@ class Session:
                 "variant": self.public_variant(),
                 "research": self.public_research(),
                 "last_test": self.last_test,
+                "ai": self.ai,
+                "systems": bool(self.plan and self.plan.get("systems")),
+                "ai_chat": self.ai_chat,
+                "ai_busy": self.ai_busy,
             })
         return snap
 
@@ -355,6 +367,10 @@ class Session:
                         f"{workspace.describe_table(f)})")
                 if f.stat().st_size > 8_000:
                     text = None
+            elif f.suffix.lower() in workspace.RAW_EXT:
+                note = f"\n(Raw data file. It is already copied into the notebook folder as data/{f.name}; the candidate parses it.)"
+                if f.stat().st_size > 8_000:
+                    text = text[:3000] + "\n... (first 3000 characters)" if text else None
             if text is not None:
                 parts.append(f"=== {rel} ==={note}\n{text}")
             else:
@@ -369,7 +385,17 @@ class Session:
                 "config": self.config, "plan": self.plan, "stages": self.stages, "transcript": self.transcript,
                 "code": self.code, "files": self.files, "cells": [{"source": c["source"], "outputs_text": outputs_as_text(c.get("outputs", []))} for c in self.cells],
                 "report": self.report, "started_at": self.started_at, "ended_at": self.ended_at,
+                "ai_chat": self.ai_chat,
             }
+            if self.status == "saved":
+                # Everything needed to pick this practice up again later, even after a server restart.
+                data["resume"] = {
+                    "status": "saved", "saved_at": now(), "stage_idx": self.stage_idx, "phase": self.phase,
+                    "solo": self.solo, "partner": self.partner, "paused_total": self.paused_total, "paused_at": self.paused_at,
+                    "base_files": self.base_files, "active_file": self.active_file, "listing": self.listing,
+                    "cells": self.cells, "fired": sorted(self.fired), "stage_start_files": getattr(self, "stage_start_files", {}),
+                    "elapsed": self.elapsed(),
+                }
             (self.dir / "session.json").write_text(json.dumps(data, indent=1, default=str))
         except Exception:
             log.exception("save failed")
@@ -485,7 +511,7 @@ class Session:
         if self.partner and not last and self.status == "live":
             self.push("partner_next", MANDATORY)
 
-    async def finish(self, reason: str):
+    async def finish(self, reason: str, feedback: bool = True):
         if self.status not in ("live",):
             return
         self.status = "ending"
@@ -500,17 +526,21 @@ class Session:
         if not rec["assessment"]:
             rec["assessment"] = {"rating": self.signal_rating(), "evidence": "(auto) interview ended during this stage"}
         await self.add_transcript("system", f"Interview ended ({reason}).", kind="event")
-        await self.set_status("Writing your feedback report...")
+        if feedback:
+            await self.set_status("Writing your feedback report...")
         await self.send_state()
         for t in self.tasks:
             if t is not asyncio.current_task():
                 t.cancel()
         self.save()
-        try:
-            self.report = await self.make_report()
-        except Exception as e:
-            log.exception("report failed")
-            self.report = {"error": f"Couldn't write the report: {e}"}
+        if not feedback:
+            self.report = {"error": "You ended this practice without feedback.", "no_feedback": True}
+        else:
+            try:
+                self.report = await self.make_report()
+            except Exception as e:
+                log.exception("report failed")
+                self.report = {"error": f"Couldn't write the report: {e}"}
         self.status = "ended"
         self.save()
         if self.config.get("library_id"):
@@ -531,9 +561,76 @@ class Session:
             await self.kernel.shutdown()
         await self.send_state()
 
+    async def save_and_exit(self, reason: str = "Saved and exited"):
+        """Practice only: stop the clock, write everything to disk and close. Resume picks it up from there."""
+        if not self.practice or self.status != "live":
+            return
+        if not self.paused_at:
+            self.paused_at = now()
+        await self.add_transcript("system", reason, kind="event")
+        self.status = "saved"
+        for t in self.tasks + ([self.speech_task] if self.speech_task else []):
+            if t is not asyncio.current_task():
+                t.cancel()
+        self.tasks = []
+        self.save()
+        await self.send_state()
+        if self.kernel:
+            await self.kernel.shutdown()
+            self.kernel = None
+
+    @classmethod
+    def load_saved(cls, session_dir: Path) -> "Session":
+        """A practice session saved with save_and_exit, rebuilt from its folder."""
+        d = json.loads((session_dir / "session.json").read_text())
+        r = d.get("resume") or {}
+        if r.get("status") != "saved":
+            raise ValueError("this session wasn't saved for later")
+        s = cls(session_dir.parent, d["config"], existing=session_dir)
+        s.plan, s.stages, s.transcript = d["plan"], d["stages"], d["transcript"]
+        s.code, s.files, s.ai_chat = d.get("code") or "", d.get("files") or {}, d.get("ai_chat") or []
+        s.started_at = d["started_at"]
+        s.stage_idx, s.phase = r["stage_idx"], r["phase"]
+        s.solo, s.partner = r["solo"], r["partner"]
+        s.paused_total, s.paused_at = r["paused_total"], r["paused_at"] or r["saved_at"]
+        s.base_files, s.active_file, s.listing = r.get("base_files") or {}, r.get("active_file"), r.get("listing") or []
+        s.cells = r.get("cells") or []
+        s.fired = set(r.get("fired") or [])
+        s.stage_start_files = r.get("stage_start_files") or dict(s.files)
+        s.status = "saved"
+        return s
+
+    async def resume(self):
+        """Start a loaded saved session again: clock running, interviewer or partner back, fresh notebook kernel."""
+        if self.status != "saved":
+            return
+        self.system_prompt = prompts.system_prompt(self.plan, self.config)
+        if self.fmt == "notebook":
+            self.kernel = Kernel(self.workdir)
+            await self.kernel.start()
+            self.listing = workspace.scan(self.workdir)
+            for c in self.cells:
+                c["count"], c["running"] = None, False  # outputs stay for reading, but the variables are gone
+        for r in self.stages:
+            r["last_review_at"] = now()
+        if self.paused_at:
+            self.paused_total += now() - self.paused_at
+            self.paused_at = None
+        self.status = "live"
+        self.last_edit_at = now()
+        what = "Resumed. The notebook's kernel is new, so run your cells again (⤒▶ runs from the top)." if self.fmt == "notebook" else "Resumed"
+        await self.add_transcript("system", what, kind="event")
+        self.save()
+        self.tasks = [asyncio.create_task(self.ticker())]
+        if not self.solo:
+            self.tasks.append(asyncio.create_task(self.worker()))
+
     async def abandon(self):
-        """Closed tab for 15+ minutes: stop without a report (saves model calls)."""
+        """Closed tab for 15+ minutes: stop without a report (saves model calls). Practice is saved instead."""
         if self.status != "live":
+            return
+        if self.practice:
+            await self.save_and_exit("Saved automatically (the tab was closed for 15 minutes)")
             return
         self.status = "ended"
         self.ended_at = now()
@@ -630,7 +727,7 @@ class Session:
             self.push("time_soft", OPTIONAL, budget=self.stage["time_budget_minutes"])
             return
 
-        last_activity = max(self.last_edit_at, self.last_candidate_speech_at, self.last_candidate_msg_at, self.interviewer_done_at, rec["started_at"])
+        last_activity = max(self.last_edit_at, self.last_ai_at, self.last_candidate_speech_at, self.last_candidate_msg_at, self.interviewer_done_at, rec["started_at"])
         # Nothing happening.
         idle_for = t - last_activity
         if idle_for > 110 * self.p and self.trig_count("idle") < 4 and t - self.kernel_busy_since() > 30:
@@ -814,6 +911,7 @@ class Session:
         if ed:
             extra["edit"] = self.edit_label(ed)
             extra["edit_text"] = ed["new_text"][:400]
+            extra["proposal"] = ed
         await self.add_transcript("interviewer", text, kind="speech", action=action, live=True, **extra)
 
     async def mark_passed(self):
@@ -929,6 +1027,10 @@ class Session:
                     L.append(f"  >> output:\n{out}")
         L.append("")
 
+        if self.ai:
+            L.append(self.ai_log(limit=14, clip=700))
+            L.append("")
+
         if self.selection:
             sel = self.selection
             L.append(f"CANDIDATE IS HIGHLIGHTING (selected on their screen right now, {int(now() - sel['at'])}s ago): {self.hl_label(sel)}")
@@ -944,7 +1046,9 @@ class Session:
             if e.get("highlight"):
                 tag = f" [you highlighted {e['highlight']}]" if e["role"] == "interviewer" else f" [while highlighting {e['highlight']}: {e.get('highlight_text', '')[:150]!r}]"
             if e.get("edit"):
-                tag += f" [you {e['edit']}: {e.get('edit_text', '')[:150]!r}]"
+                st = (e.get("proposal") or {}).get("status", "proposed")
+                st = {"proposed": "they haven't applied it yet", "applied": "they applied it", "rejected": "they rejected it"}.get(st, st)
+                tag += f" [you {e['edit']}: {e.get('edit_text', '')[:150]!r}; {st}]"
             L.append(f"[{prompts.fmt_clock(e['t'])}] {who}{how}{tag}: {e['text']}")
         L.append("")
 
@@ -969,6 +1073,7 @@ class Session:
                 "The interview is starting. Greet the candidate by introducing yourself in one sentence. In one sentence say how "
                 "this works: think out loud, ask clarifying questions anytime, "
                 + ("run the tests whenever you like." if self.fmt in ("coding", "codebase") else "use the notebook however you like, and hit Submit or tell me when you have an answer.")
+                + (" Also say they can use the AI assistant on the right however they normally would, and you'd like them to talk you through what they ask it and what they keep." if self.ai else "")
                 + " Then introduce stage 1 in one or two sentences (the full text is on their screen) and invite questions. Under 70 words total."
             )
         if k == "chat":
@@ -1019,6 +1124,11 @@ class Session:
                 "can't meet the requirements, a misread requirement, or a bug that will cost them a lot of time. If so, ask one leading question; don't name the fix. "
                 "Never comment on style mid-stage."
             )
+        if k == "ai_applied":
+            return (f"The candidate just applied a change the AI assistant wrote to {e['path']} (+{e['added']} -{e['removed']} lines), "
+                    f"{e['seconds']} seconds after it appeared. Default: stay silent, especially if they're explaining it or it's small. "
+                    "If it's a sizable change they applied quickly without saying anything about it, ask one short question that checks they understand it "
+                    "(what it does, or a case it handles). Don't repeat a question you already asked about an earlier change.")
         if k == "big_paste":
             return f"A large block of code ({e['chars']} characters) just appeared at once, likely pasted. You may ask them to briefly walk you through it. Stay silent if they're already explaining."
         if k == "stuck_failing":
@@ -1136,6 +1246,10 @@ class Session:
             b = int(e.get("end_line") or a)
         except (TypeError, ValueError):
             return None
+        if mode == "replace" and n == 0:
+            mode = "insert"  # an empty cell or file: "replace line 1" means fill it
+        if mode == "replace" and 1 <= a <= n < b:
+            b = n  # replacing past the end means up to the end
         if mode == "insert":
             if not new:
                 return None
@@ -1143,13 +1257,23 @@ class Session:
             b = a - 1
         else:
             if not (1 <= a <= b <= n):
+                log.warning("suggested edit dropped: lines %s-%s of %s (%s lines)", a, b, target, n)
                 return None
-        # Small edits only: this is for imports, typos and leftover formatting, never for solving the problem.
-        if len(new.splitlines()) > 6 or b - a + 1 > 6:
+        # Interviewer: small edits only (imports, typos, leftover formatting), never solving the problem.
+        # Practice partner: writes real code when asked, so a much larger cap.
+        cap = 60 if self.partner else 6
+        if len(new.splitlines()) > cap or b - a + 1 > cap:
+            log.warning("suggested edit dropped: %d lines (cap %d)", max(len(new.splitlines()), b - a + 1), cap)
             return None
         out = {"target": target, "mode": mode, "start_line": a, "end_line": b, "new_text": new,
                "old_text": "\n".join(lines[a - 1:b]) if mode == "replace" else "",
                "anchor": lines[a - 1] if a <= n else None}
+        # It's a suggestion: the candidate sees the diff and applies or rejects it.
+        after = lines[:a - 1] + (new.splitlines() if new else []) + lines[b:] if mode == "replace" else lines[:a - 1] + new.splitlines() + lines[a - 1:]
+        diff = list(difflib.unified_diff(lines, after, lineterm="", n=2))[2:]
+        out.update({"id": uuid.uuid4().hex[:8], "path": target, "diff": "\n".join(diff),
+                    "added": sum(1 for l in diff if l.startswith("+")), "removed": sum(1 for l in diff if l.startswith("-")),
+                    "status": "proposed", "proposed_at": now(), "decided_at": None})
         if m:
             out["cell_id"] = self.cells[int(m.group(1)) - 1]["id"]
         return out
@@ -1158,14 +1282,17 @@ class Session:
     def edit_label(ed: dict) -> str:
         if ed["mode"] == "insert":
             k = len(ed["new_text"].splitlines())
-            return f"added {k} line{'s' if k != 1 else ''} at {ed['target']} line {ed['start_line']}"
+            return f"suggested adding {k} line{'s' if k != 1 else ''} at {ed['target']} line {ed['start_line']}"
         lines = f"line {ed['start_line']}" if ed["start_line"] == ed["end_line"] else f"lines {ed['start_line']}-{ed['end_line']}"
-        return f"edited {ed['target']} {lines}"
+        return f"suggested a change to {ed['target']} {lines}"
 
     async def handle(self, msg: dict):
         kind = msg.get("type")
         if kind == "start":
             await self.start(solo=bool(msg.get("solo")), partner=bool(msg.get("partner")))
+            return
+        if kind == "save_exit":
+            await self.save_and_exit()
             return
         if kind == "pause":
             await self.set_paused(bool(msg.get("paused")))
@@ -1175,7 +1302,9 @@ class Session:
             return
         if kind == "end":
             if self.status == "live":
-                asyncio.create_task(self.finish("candidate ended the interview"))
+                # Practice can end without a report (saves a minute and a model call).
+                feedback = bool(msg.get("feedback", True)) or not self.practice
+                asyncio.create_task(self.finish("candidate ended the interview" if feedback else "ended without feedback", feedback=feedback))
             return
         if kind == "mic":
             self.mic_on = bool(msg.get("on"))
@@ -1201,8 +1330,29 @@ class Session:
                         self.listing = workspace.scan(self.workdir)
                         await self.send({"type": "listing", "listing": self.listing})
                 self.last_edit_at = now()
-                if live and len(new) - len(old) > 250 and self.trig_count("big_paste") < 2:
+                applied_ai = self.ai and now() - getattr(self, "ai_applied_at", 0) < 5  # covered by the ai_applied trigger
+                if live and not applied_ai and len(new) - len(old) > 250 and self.trig_count("big_paste") < 2:
                     self.push("big_paste", OPTIONAL, chars=len(new) - len(old))
+        elif kind == "ai_ask" and live and self.ai:
+            text = (msg.get("text") or "").strip()[:6000]
+            if text and not self.ai_busy:
+                sel = self.clean_selection(msg.get("selection") or {}) if msg.get("selection") else None
+                entry = {"id": uuid.uuid4().hex[:8], "role": "user", "t": self.elapsed(), "stage": self.stage_idx, "text": text,
+                         "active_file": msg.get("active_file") or self.active_file,
+                         **({"selection": self.hl_label(sel), "selection_text": sel["text"][:3000]} if sel else {})}
+                self.ai_chat.append(entry)
+                self.last_ai_at = now()
+                await self.send({"type": "ai_msg", "entry": entry})
+                asyncio.create_task(self.ai_answer(entry))
+        elif kind == "ai_edit" and live and self.ai:
+            await self.ai_decide(msg.get("id") or "", msg.get("status") or "")
+        elif kind == "edit_decision" and msg.get("status") in ("applied", "rejected"):
+            for e in reversed(self.transcript):
+                pr = e.get("proposal")
+                if pr and pr["id"] == msg.get("id") and pr["status"] == "proposed":
+                    pr["status"], pr["decided_at"] = msg["status"], now()
+                    await self.send({"type": "edit_decision", "id": pr["id"], "status": pr["status"]})
+                    break
         elif kind == "active_file" and self.fmt in ("codebase", "notebook"):
             self.active_file = msg.get("path") or None
         elif kind == "run_file" and self.fmt == "codebase":
@@ -1239,6 +1389,10 @@ class Session:
         elif kind == "run_cell" and self.fmt == "notebook":
             self.cells_from_client(msg.get("cells", []))
             asyncio.create_task(self.run_cell(msg["id"]))
+        elif kind == "run_cells" and self.fmt == "notebook":
+            # Run from the top: these cells in order, stopping at the first error (like Jupyter's Run All).
+            self.cells_from_client(msg.get("cells", []))
+            asyncio.create_task(self.run_cells([str(i) for i in msg.get("ids") or []]))
         elif kind == "interrupt" and self.kernel:
             await self.kernel.interrupt()
         elif kind == "restart_kernel" and self.kernel:
@@ -1251,6 +1405,101 @@ class Session:
         elif kind == "submit" and live and (self.fmt == "notebook" or self.judged) and self.phase == "working":
             await self.add_transcript("system", f"Candidate submitted an answer for stage {self.stage_idx + 1}", kind="event")
             self.push("submit", PASSIVE)
+
+    # ------------------------------------------------------------------ the candidate's AI assistant (AI-assisted rounds)
+
+    def ai_log(self, limit: int | None, clip: int) -> str:
+        if not self.ai_chat:
+            return "AI ASSISTANT: they haven't used it yet."
+        L = ["AI ASSISTANT (the candidate's conversation with their AI coding assistant, oldest first):"]
+        for e in (self.ai_chat[-limit:] if limit else self.ai_chat):
+            at = prompts.fmt_clock(e["t"])
+            if e["role"] == "user":
+                ctx = f" [open: {e['active_file']}]" if e.get("active_file") else ""
+                if e.get("selection"):
+                    ctx += f" [with selection {e['selection']}]"
+                L.append(f"[{at}] Candidate -> AI{ctx}: {e['text'][:clip]}")
+            else:
+                L.append(f"[{at}] AI: {(e.get('error') or e.get('text') or '')[:clip]}")
+                for ed in e.get("edits") or []:
+                    if ed["status"] == "proposed":
+                        how = "not applied yet"
+                    else:
+                        how = f"{ed['status']} {int(ed['decided_at'] - ed['proposed_at'])}s after it appeared"
+                    L.append(f"    proposed change to {ed['path']} (+{ed['added']} -{ed['removed']} lines): {how}")
+        return "\n".join(L)
+
+    async def ai_answer(self, entry: dict):
+        self.ai_busy = True
+        await self.send({"type": "ai_busy", "on": True})
+        reply = {"id": uuid.uuid4().hex[:8], "role": "assistant", "stage": self.stage_idx, "text": "", "edits": []}
+        try:
+            L = ["PROJECT FILES (current contents):"]
+            for p, c in sorted(self.files.items()):
+                L.append(f"=== {p} ===\n{c}")
+            L.append("")
+            if entry.get("active_file"):
+                L.append(f"The user has {entry['active_file']} open.")
+            if entry.get("selection"):
+                L.append(f"The user selected {entry['selection']}:\n{entry['selection_text']}")
+            history = [e for e in self.ai_chat if e is not entry][-12:]
+            if history:
+                L.append("CONVERSATION SO FAR:")
+                for e in history:
+                    if e["role"] == "user":
+                        L.append(f"User: {e['text'][:3000]}")
+                    else:
+                        L.append(f"You: {(e.get('text') or e.get('error') or '')[:2000]}")
+                        for ed in e.get("edits") or []:
+                            L.append(f"  (you proposed a change to {ed['path']}; the user {ed['status'] if ed['status'] != 'proposed' else 'has not applied it'})")
+            L.append("")
+            L.append(f"User: {entry['text']}")
+            got = await llm.ask_json(prompts.AI_ASSIST_SYSTEM, "\n".join(L), prompts.AI_ASSIST_SCHEMA,
+                                     model=llm.AI_MODEL, effort=llm.AI_EFFORT, timeout=240, cwd=str(self.dir))
+            reply["text"] = (got.get("reply") or "").strip()
+            for ed in (got.get("edits") or [])[:8]:
+                path = (ed.get("path") or "").strip().lstrip("/")
+                content = ed.get("content")
+                if not path or ".." in path.split("/") or not isinstance(content, str):
+                    continue
+                base = self.files.get(path)
+                if base is not None and content == base:
+                    continue
+                if content and not content.endswith("\n"):
+                    content += "\n"
+                diff = list(difflib.unified_diff((base or "").splitlines(), content.splitlines(), f"a/{path}", f"b/{path}", lineterm="", n=3))
+                reply["edits"].append({
+                    "id": uuid.uuid4().hex[:8], "path": path, "new_file": base is None, "base": base or "", "content": content,
+                    "diff": "\n".join(diff[2:]),
+                    "added": sum(1 for l in diff[2:] if l.startswith("+")), "removed": sum(1 for l in diff[2:] if l.startswith("-")),
+                    "status": "proposed", "proposed_at": now(), "decided_at": None,
+                })
+        except Exception as e:
+            log.error("AI assistant failed: %s", e)
+            reply["error"] = "The assistant didn't answer (" + str(e)[:200] + "). Try again."
+        finally:
+            reply["t"] = self.elapsed()
+            self.ai_chat.append(reply)
+            self.ai_busy = False
+            self.last_ai_at = now()
+            await self.send({"type": "ai_msg", "entry": reply})
+            await self.send({"type": "ai_busy", "on": False})
+
+    async def ai_decide(self, edit_id: str, status: str):
+        if status not in ("applied", "rejected"):
+            return
+        for e in self.ai_chat:
+            for ed in e.get("edits") or []:
+                if ed["id"] == edit_id and ed["status"] == "proposed":
+                    ed["status"], ed["decided_at"] = status, now()
+                    await self.send({"type": "ai_edit", "id": edit_id, "status": status})
+                    if status == "applied":
+                        self.ai_applied_at = now()
+                        lines = ed["added"] + ed["removed"]
+                        if lines >= 8 and self.trig_count("ai_applied") < 3 and not self.practice:
+                            self.push("ai_applied", OPTIONAL, path=ed["path"], added=ed["added"], removed=ed["removed"],
+                                      seconds=int(ed["decided_at"] - ed["proposed_at"]))
+                    return
 
     async def flush_speech(self):
         try:
@@ -1309,7 +1558,7 @@ class Session:
         tests = self.tests_in_scope()
         await self.send({"type": "running", "what": "tests"})
         if self.fmt == "codebase":
-            res = await runner.run_tests(self.workdir, None, tests, files=self.files)
+            res = await runner.run_tests(self.workdir, None, tests, test_timeout=planner.test_timeout(self.plan), files=self.files)
         else:
             res = await runner.run_tests(self.workdir, self.code, tests)
         for r, t in zip(res["results"], tests):
@@ -1397,6 +1646,7 @@ class Session:
             await self.send({"type": "cell_output", "id": cell_id, "outputs": outputs, "running": True, "count": "*"})
 
         outputs, count = await self.kernel.execute(cell["source"], on_output)
+        self._last_cell_error = any(o["type"] == "error" for o in outputs)
         live = next((c for c in self.cells if c["id"] == cell_id), cell)
         live["outputs"], live["count"] = outputs, count
         await self.send({"type": "cell_output", "id": cell_id, "outputs": outputs, "running": False, "count": count})
@@ -1407,6 +1657,13 @@ class Session:
             err = next((o for o in outputs if o["type"] == "error"), None)
             status = f"error {err['ename']}: {err['evalue']}"[:200] if err else "ok"
             await self.add_transcript("system", f"Candidate ran cell {idx + 1} ({status})", kind="event")
+
+    async def run_cells(self, ids: list[str]):
+        for cid in ids:
+            self._last_cell_error = False
+            await self.run_cell(cid)
+            if self._last_cell_error:
+                break
 
     async def refresh_listing(self):
         """Code in the notebook can write files (df.to_csv, open(...).write); show them in the file panel."""
@@ -1474,6 +1731,11 @@ class Session:
             "STAGES:\n" + json.dumps(stages, indent=1),
             final,
             "TRANSCRIPT (timestamps are minutes:seconds since the start):\n" + transcript,
+            (self.ai_log(limit=None, clip=1500) + "\n\nAI-ASSISTED ROUND: using the assistant was expected. Judge how they used it: did they read the spec "
+             "and plan before prompting, catch the underspecified details (clarifications_they_could_ask) or let the AI guess, read and understand each change "
+             "before applying it (time between a change appearing and being applied is a clue, not proof), verify with tests and form hypotheses when something failed, "
+             "and explain the AI's code when asked. Quote their prompts in 'Moments to review' where a better prompt or a check would have helped."
+             if self.ai else ""),
             ("SOLO PRACTICE: no interviewer was present, so there was no conversation, no hints and no follow-up questions. "
              "Judge only the work, the test runs and the time used (paused time is already excluded). Don't mark the candidate down "
              "for not talking or not asking questions, and don't invent conversation. Keep 'Moments to review' about the work itself."
@@ -1488,7 +1750,7 @@ class Session:
              "Where their_own_tests is given, judge the tests: do they fail on the old code and pass now, and do they cover the edge cases that matter?"
              if any(st.get("evaluates") for st in stages) else ""),
             "Score these dimensions 1-4 (1 = strong no, 2 = below bar, 3 = at bar, 4 = above bar): "
-            + ", ".join(d for d in prompts.REPORT_DIMENSIONS[self.fmt] if not (self.solo and d == "Communication")) + ". "
+            + ", ".join(d for d in prompts.REPORT_DIMENSIONS["ai" if self.ai else self.fmt] if not (self.solo and d == "Communication")) + ". "
             "Use 'not reached' for stages the candidate never got to.",
         ] if x)
         report = await llm.ask_json(

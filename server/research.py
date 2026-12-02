@@ -80,7 +80,10 @@ def request_text(config: dict) -> str:
         lines.append(f"Role / level: {config['role']}")
     lines.append(f"Interview length: {config['duration']} minutes")
     fmt = config.get("format", "auto")
-    if fmt != "auto":
+    if fmt == "ai":
+        lines.append('The user chose an AI-assisted coding round (the candidate builds a feature from a spec with an AI assistant). '
+                     'Look for reports of AI-enabled / AI-assisted interviews at this company; recommend format "codebase".')
+    elif fmt != "auto":
         lines.append(f'The user chose format "{fmt}"; recommend that format.')
     return "\n".join(lines)
 

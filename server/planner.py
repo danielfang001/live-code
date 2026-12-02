@@ -30,7 +30,7 @@ TIME
 - Problem writers almost always underestimate. A stage that feels like 10 minutes to you takes a real strong candidate about 15 in an interview. Rough real times for a strong candidate talking out loud:
   - reading and clarifying a stage prompt: 2-3 min
   - coding: a simple method 3-5 min; each extra rule or edge case it must handle +2-3 min; a method with real logic (sorting with tie-breaks, windows, nested data) 8-12 min; one round of a failing test and a fix 3-5 min
-  - codebase: getting oriented in a project they haven't seen 5-8 min (first stage only, more for more files); one bug in code they haven't read, from reproducing it to the fix passing 10-15 min; a feature touching 2-3 files plus tests 15-25 min
+  - codebase (a 1000-1500 line project; they skim it, they don't read every file): getting oriented from the README and file layout 6-10 min (first stage only); one bug in code they haven't read, from reproducing it and searching for where it lives to the fix passing 12-18 min; a feature touching 2-3 files plus tests 18-28 min
   - notebook: one question needing a merge or groupby and a careful look at the data 8-12 min
   - writing their own test cases, when a stage asks for them: 5-8 min
   - follow-up questions after the stage is solved, answered out loud: 2-3 min each, and they come out of the same stage budget
@@ -69,8 +69,19 @@ CODING RULES
 - starter_code: stage 1 gets a minimal skeleton (signatures with `pass` or `raise NotImplementedError`, docstrings restating the contract). Later stages: usually "", or stub signatures for new methods (appended to the file).
 - files: [] and reference_files: [].
 
+AI-ASSISTED ROUND (only when the request says ai_assist / the round is AI-enabled)
+- The candidate implements one feature from a written spec, in an existing codebase, with an AI chat assistant beside the editor (it sees the project files and writes code they can apply). The interviewer watches the conversation with the assistant. Format "codebase", ai_assist true.
+- What it evaluates: understanding the spec rather than accepting AI output unexamined; planning before prompting; catching underspecified details; verifying (running tests, reading errors, forming hypotheses); talking through their reasoning; using the AI for implementation while staying in control.
+- Stages are progressive parts of the same feature; each part builds on the previous one (part 1 the core behavior, part 2 a rule or extension that changes it, part 3 a harder interaction or scale/robustness change). Usually 2-4 parts.
+- prompt_markdown for each part reads like a section of a product/engineering spec (not a bug report): goal, behavior, an example or two, the public entry point the tests call. Mostly spec_level "product" or "exact".
+- Each part leaves 1-2 details underspecified ON PURPOSE (a tie, a boundary, an empty or duplicate case, rounding, what happens to existing data). Put the real answer in clarifications, and make the real answer differ from the most obvious default an AI would guess, so code that silently assumes fails a hidden test. Name that hidden test after the rule. Never hint in the ticket that the detail is missing.
+- Plant one realistic pre-existing bug or trap in the starting code that one part depends on (for example a helper that mutates its input, or an off-by-one in a range used by the new feature), so verifying, not just generating, is needed. A good assistant asked only to add the feature will usually not notice it.
+- Because the AI writes most code, more code per part is fine than in a normal round, but time goes to reading the spec, planning, prompting, reviewing every AI change, running tests and debugging. Real times for a strong candidate: reading and planning a part 3-5 min; each prompt plus reviewing and applying its change 3-5 min; a failing test traced to its cause 5-8 min; asking about an underspecified detail 1-2 min; follow-up question 2-3 min.
+- A good follow_up_question is about the AI-written code: why it works, a case it misses, how they checked it.
+- Usually completion "tests"; rubric covers comprehension, planning, verification and AI use, not only passing tests.
+
 CODEBASE RULES
-- files: the starting project. Standard library only. 5-9 files, about 250-500 lines in total (a candidate needs about a minute per 80 lines just to get oriented, and that comes out of stage 1), in one package directory (e.g. ledger/) with __init__.py, plus README.md that explains what the project does and how its parts fit. Realistic layering: models, storage/repository, service logic, small utils, maybe a cli.py with a main() that runs a short demo. Real docstrings and names. It should read like code from a real team, including some mess, but no comments pointing at the bugs.
+- files: the starting project, like a slice of a real team's repo. Standard library only. 12-18 files, about 1000-1500 lines in total, in one package with 2-3 subpackages (e.g. ledger/core/, ledger/storage/, ledger/reports/), each with __init__.py, plus README.md that gives the layout and how the parts fit (a map of the project, never a hint about the bugs). Most of the code has nothing to do with the tickets: other things the product does (exports, notifications, permissions, config loading, a cli.py with a main() that runs a short demo, small utils). The candidate can't read it all in the time, so they have to search and skim to find the right place; that is part of what the round tests. Files are mostly 40-150 lines of real code with real docstrings and names: no filler, no padded boilerplate, no copies of the same function. The tickets touch only a few files. It should read like code from a real team, including some mess (an unused helper, a stale TODO, two styles of doing the same thing), but no comments pointing at the bugs. A bug's cause should be findable by a sensible search or by following the call path from the symptom within a few minutes, not hidden behind layers of indirection.
 - Plant the bugs in the starting files. Realistic bugs only: off-by-one in pagination or ranges, wrong comparison at a boundary, mutable default argument, cache not invalidated after an update, sorting by the wrong key or unstable tie-breaking, float rounding on money, timezone/date boundary mistakes, swallowing an exception, mutating a shared list, wrong default in a config. A bug should live in a different file from where its symptom shows up when that's natural.
 - Stage order follows the blueprint. A common shape: an easier bug that teaches the codebase; then a feature; then a harder bug (possibly spanning two files) or a feature.
 - Bug stage prompt_markdown reads like a bug report or GitHub issue: what the user did, expected vs actual, maybe a log line. Don't name the file or the line. At spec_level "symptom" leave out repro code too.
@@ -80,8 +91,9 @@ CODEBASE RULES
 - reference_solution: "" and starter_code: "".
 
 NOTEBOOK RULES
-- The notebook runs in a folder the candidate can browse (a file panel shows every file; CSVs open in a table preview; .py/.md/.sql files open in an editor). Code in the notebook reads files by relative path, e.g. pd.read_csv("data/orders.csv").
-- setup_code: Python that creates the dataset files in the current directory (e.g. data/orders.csv) using numpy with a fixed seed and pandas. Realistic columns, 2k-50k rows, a few realistic messes relevant to the questions (nulls, duplicate rows, inconsistent casing or whitespace, an outlier, string-typed dates). Only numpy and pandas. Must run in under 20 seconds. Create data/ with os.makedirs. Several related tables (e.g. users.csv, orders.csv, events.csv joined by id) are more realistic than one.
+- The notebook runs in a folder the candidate can browse (a file panel shows every file; CSVs open in a table preview; .log and other raw files open as plain text; .py/.md/.sql files open in an editor). Code in the notebook reads files by relative path, e.g. pd.read_csv("data/orders.csv").
+- setup_code: Python that creates the dataset files in the current directory (e.g. data/orders.csv) using numpy with a fixed seed and pandas (plus the standard library). Realistic columns, 2k-50k rows, a few realistic messes relevant to the questions (nulls, duplicate rows, inconsistent casing or whitespace, an outlier, string-typed dates). Only numpy and pandas.
+- The shape of the data is your choice: clean tables, messy tables, or raw files the candidate must parse first (application or gateway logs, message dumps, text exports), whatever the real round would hand over. Decide from what the candidate asked for, the research on real interviews, and any earlier problems listed (a variant brief or past attempts). If the round gives raw files, the ground truth is computed from those raw files, so parsing them wrong gives wrong answers. Must run in under 20 seconds. Create data/ with os.makedirs. Several related tables (e.g. users.csv, orders.csv, events.csv joined by id) are more realistic than one.
 - If the materials say the candidate attached data files that are already in data/, build the questions on THAT data: use their real columns, and compute the ground truth from it. Never overwrite or regenerate those files; setup_code may be "" or only create extra tables that join to them.
 - files: optional supporting files placed next to the notebook, as {path, content}. Use them when they make the round more realistic, for example: data/README.md (a data dictionary); queries/weekly_revenue.sql (a query to translate or check); a small helper module such as metrics.py or pipeline/clean.py that the candidate imports (`from metrics import retention`), which may contain a planted bug or a function to finish. Otherwise files: []. Never put dataset rows in files; data comes from setup_code or the attachments.
 - If a stage asks the candidate to fix or extend a helper module, put that module's full corrected content in that stage's reference_files (same rules as codebase: full new content, applied on top of earlier stages). The stage's reference_solution runs with those changes applied.
@@ -172,6 +184,7 @@ PLAN_SCHEMA = {
     "properties": {
         "title": {"type": "string"},
         "format": {"type": "string", "enum": ["coding", "codebase", "notebook"]},
+        "ai_assist": {"type": "boolean"},
         "role_context": {"type": "string"},
         "interviewer_name": {"type": "string"},
         "overview": {"type": "string"},
@@ -196,24 +209,45 @@ def request_text(config: dict, brief: str | None, materials: str) -> str:
     if config.get("role"):
         lines.append(f"Role / level: {config['role']}")
     lines.append(f"Interview duration: {config['duration']} minutes.")
-    if fmt in ("coding", "codebase", "notebook"):
-        lines.append(f'Format must be "{fmt}".')
+    if fmt == "ai":
+        lines.append('Format must be "codebase" with ai_assist true: an AI-ASSISTED ROUND (see its rules).')
+    elif fmt in ("coding", "codebase", "notebook"):
+        lines.append(f'Format must be "{fmt}". ai_assist false.')
+    elif systems_on(config):
+        lines.append('Format must be "codebase". ai_assist false.')
     else:
-        lines.append("Pick the format that fits the request and the research.")
+        lines.append("Pick the format that fits the request and the research. Set ai_assist true only if the round lets the candidate use an AI assistant.")
+    if systems_on(config):
+        lines += ["", SYSTEMS_TEXT]
+    try:
+        past = variants.past_problems_text(skip_family=config.get("family") if config.get("variant") else None)
+    except Exception as e:  # history is optional
+        log.warning("past problems: %s", e)
+        past = ""
+    if past:
+        lines += ["", past[:12000]]
     if materials:
         lines += ["", materials]
     if brief:
         lines += ["", brief]
     if config.get("regen"):
-        lines += ["", regen_text(config["regen"])]
+        lines += ["", regen_text(config["regen"], keep=bool(config.get("keep_project")))]
+    if config.get("keep_project"):
+        lines += ["", keep_project_text(config["keep_project"])]
     return "\n".join(lines)
 
 
-def regen_text(rejected: list[dict]) -> str:
+def regen_text(rejected: list[dict], keep: bool = False) -> str:
     """Drafts the candidate saw and turned down before starting, with their comments."""
-    out = ["THE CANDIDATE SAW AND REJECTED THESE DRAFTS FOR THIS REQUEST. Write a new problem that doesn't repeat them: "
-           "a different domain and data model, different bug mechanics and feature shapes, different names (including the interviewer's). "
-           "The candidate's comments outrank your other choices, except the format and the length."]
+    if keep:
+        head = ("THE CANDIDATE SAW AND REJECTED THESE DRAFTS FOR THIS REQUEST, but asked to keep the same project (see KEEP THE PROJECT). "
+                "Write new tickets that don't repeat them: different bug mechanics and feature shapes, and a different interviewer name. "
+                "The candidate's comments outrank your other choices, except the format, the length and keeping the project.")
+    else:
+        head = ("THE CANDIDATE SAW AND REJECTED THESE DRAFTS FOR THIS REQUEST. Write a new problem that doesn't repeat them: "
+                "a different domain and data model, different bug mechanics and feature shapes, different names (including the interviewer's). "
+                "The candidate's comments outrank your other choices, except the format and the length.")
+    out = [head]
     for i, r in enumerate(rejected, 1):
         out.append(f"--- Rejected draft {i}: {r['title']}")
         out.append(r.get("overview", "")[:800])
@@ -223,6 +257,88 @@ def regen_text(rejected: list[dict]) -> str:
             out.append("  Names it used (don't reuse): " + ", ".join(r["identifiers"][:60]))
         out.append(f"  CANDIDATE'S COMMENT: {r['notes']}" if r.get("notes") else "  (no comment given)")
     return "\n".join(out)
+
+
+def keep_project_info(plan: dict) -> dict:
+    """What a regenerate needs to reuse a codebase problem's project: its files, and what each old stage changed,
+    so the writer can take the old planted bugs out before planting new ones."""
+    cur = {f["path"]: f["content"] for f in plan["files"]}
+    changes = []
+    for st in plan["stages"]:
+        new = {**cur, **{f["path"]: f["content"] for f in st.get("reference_files") or []}}
+        diff = "\n".join(
+            "\n".join(difflib.unified_diff(cur.get(p, "").splitlines(), new[p].splitlines(), f"a/{p}", f"b/{p}", lineterm="", n=2))
+            for p in sorted(new) if new[p] != cur.get(p))
+        changes.append({"title": st["title"], "kind": st.get("kind", ""), "diff": diff[:6000]})
+        cur = new
+    return {"title": plan["title"], "files": plan["files"], "changes": changes}
+
+
+def keep_project_text(kp: dict) -> str:
+    L = ["KEEP THE PROJECT. The candidate liked the starting project of the rejected draft and wants new tickets on it. "
+         "Same domain, package layout, file names and README. Rules:",
+         "- Remove the rejected draft's planted bugs: apply the fixes from its bug stages below, so they are no longer in the starting files. "
+         "Its feature stages were never built; leave those features out unless your new tickets want them.",
+         "- Plant your new bugs and make any small changes your new tickets need (e.g. a hook a feature builds on).",
+         "- files: return ONLY the starting files you change, each with its FULL new content. Every file you don't return stays exactly as below. "
+         "Don't rename or delete files. Update README.md only if something it says is no longer true.",
+         "- Tests and reference_files work as usual, on top of the project after your changes.",
+         "",
+         "THE PROJECT (as the rejected draft started it):"]
+    for f in kp["files"]:
+        L.append(f"=== {f['path']} ===\n{f['content']}")
+    L.append("")
+    L.append("WHAT EACH STAGE OF THE REJECTED DRAFT CHANGED (its reference solution):")
+    for c in kp["changes"]:
+        L.append(f"--- [{c['kind']}] {c['title']}")
+        L.append(c["diff"] or "(no file changes)")
+    return "\n".join(L)
+
+
+def merge_kept_files(plan: dict, base: list[dict] | None):
+    """KEEP THE PROJECT: the writer returned only the files it changed; put them over the kept project."""
+    if not base or plan.get("format") != "codebase":
+        return
+    files = {f["path"]: f for f in base}
+    for f in plan.get("files") or []:
+        files[f["path"]] = f
+    plan["files"] = list(files.values())
+
+
+# ---------------------------------------------------------------- concurrency and systems topics (codebase only, opt-in)
+
+def systems_on(config: dict) -> bool:
+    return bool(config.get("systems")) and config.get("format", "auto") in ("auto", "codebase")
+
+
+SYSTEMS_SKILLS = [
+    "concurrency: running work in parallel under a cap (threads, concurrent.futures, asyncio)",
+    "shared state and races (locks, queues, check-then-act)",
+    "processes and failure handling (subprocess, exit codes, timeouts, retries with backoff)",
+    "graph algorithms in real code (dependency order, cycle detection, skipping everything downstream)",
+]
+
+SYSTEMS_DOMAINS = [
+    "CI pipeline task runner", "web crawler with a fetch limit", "background job queue with workers", "download manager",
+    "build system with cached steps", "rate-limited API client", "cron-style scheduler", "log shipper that batches and retries",
+    "batch image or file processor", "data sync worker between two stores", "package installer resolving dependencies",
+    "webhook delivery service with retries", "health checker polling many services", "workflow engine with task dependencies",
+]
+
+SYSTEMS_TEXT = """CONCURRENCY AND SYSTEMS TOPICS (the candidate turned these on). The project is a program that does real work at the same time, not only pure logic. Build the stages around these, mixing in algorithms where it fits:
+- Concurrency: threads, concurrent.futures (ThreadPoolExecutor, wait with FIRST_COMPLETED, as_completed), asyncio (gather, Semaphore, create_subprocess_exec), queue.Queue, Lock, Event, Semaphore. Running work in parallel up to a cap; reacting to whichever task finishes first.
+- Processes and failure: subprocess (run small commands: use [sys.executable, "-c", ...] so it works anywhere), exit codes, timeouts, cancellation, retries with exponential backoff.
+- Algorithms inside it: a dependency graph (ready set, topological order, cycle detection before running, skipping everything downstream of a failure), priority scheduling with a heap, critical path. A good stage combines both, e.g. a scheduler whose ordering is a graph problem and whose running is a concurrency problem.
+- Bugs worth planting: a shared counter or dict updated without a lock; check-then-act between threads; waiting for ALL futures where it should react to the first, so work runs one batch at a time; a semaphore or lock not released when a task raises; an exception inside a future that nobody calls result() on, so a failure is silently lost; a blocking call (time.sleep, subprocess.run) inside async code that stalls everything; backoff that doesn't grow or retries one time too many; marking only direct children as skipped instead of everything downstream.
+- Good design lets tests be fast and reliable: pass in the sleep or clock function (e.g. sleep=time.sleep as a parameter), keep the scheduling decisions in plain functions and the running in a thin layer. The interviewer can ask about that split.
+
+TESTS FOR CONCURRENT CODE (this overrides "no wall-clock time" for these stages, under these rules):
+- Every test must give the same result every run. A test that passes only most of the time is a broken test.
+- Prove things ran at the same time with structure, not luck: tasks that wait on a threading.Barrier or Event (they can only all finish if they ran together), or record start/end times and check that intervals overlap. When you check total time, use wide margins: e.g. 4 tasks of 0.3 s with a cap of 2 must take between 0.5 s and 1.1 s.
+- Prove the cap holds by tracking the current and maximum number of running tasks inside the task, under a lock.
+- For a race bug, make the reference test reproduce it every time: give the code a hook that widens the window (a tiny sleep between read and write passed in as a parameter, or a Barrier), never rely on the scheduler happening to interleave.
+- Never let a test hang: use timeouts (future.result(timeout=5), thread.join(timeout=5), asyncio.wait_for) and daemon threads. Each test finishes in under 3 seconds; use sleeps of 0.05-0.3 s.
+- Commands in tests use sys.executable -c "...", never shell tools that may be missing."""
 
 
 # ---------------------------------------------------------------- blueprint: decide what to test before writing
@@ -272,11 +388,12 @@ Work in this order:
 
 TIME. minutes is the stage's budget; all budgets add up to about 85% of the length. A strong candidate must finish each stage's work in about 70% of its budget, follow-up questions included. Real times for a strong candidate talking out loud:
 - reading and clarifying a ticket 2-3 min; each follow-up question answered 2-3 min
-- codebase: getting oriented in a project they haven't seen 5-8 min (in the first stage); one bug in code they haven't read, from reproducing to fixed 10-15 min; a feature touching 2-3 files 15-25 min; writing their own tests 5-8 min
+- codebase (a 1000-1500 line project, skimmed, not read in full): getting oriented 6-10 min (in the first stage); one bug in code they haven't read, from reproducing and finding it to fixed 12-18 min; a feature touching 2-3 files 18-28 min; writing their own tests 5-8 min
 - coding: a simple method 3-5 min; a method with real logic 8-12 min; each extra edge-case rule +2-3 min
 - notebook: one question needing a merge or groupby and a careful look at the data 8-12 min
 - an open discussion stage 5-10 min
-The number of stages is not fixed. Choose it from the content and the length: add up the real times for the work you want to include and fit that into the length. A 45-minute round may be a single bug that takes real digging plus a short discussion; a 2-hour round may have 4-5 stages; a format with fixed levels (e.g. CodeSignal-style) keeps its levels. Fewer, well-sized stages beat many rushed ones. For example, a first-stage bug in a new codebase needs at least about 20 minutes of budget. In each stage's idea, keep the scope to one main thing: one bug (not two), or one feature with at most two edge-case rules."""
+- AI-assisted round (the candidate uses an AI chat assistant): reading and planning a part 3-5 min; each prompt plus reviewing and applying its change 3-5 min; tracing a failing test to its cause 5-8 min. Its parts build one feature from a spec, and the skills are: understanding the spec, planning before prompting, catching underspecified details, verifying the AI's work, staying in control of the AI.
+The number of stages is not fixed. Choose it from the content and the length: add up the real times for the work you want to include and fit that into the length. A 45-minute round may be a single bug that takes real digging plus a short discussion; a 2-hour round may have 4-5 stages; a format with fixed levels (e.g. CodeSignal-style) keeps its levels. Fewer, well-sized stages beat many rushed ones. For example, a first-stage bug in a new 1000-1500 line codebase needs about 30-35 minutes of budget, because getting oriented is part of it: a 45-minute codebase round is usually that one bug plus a short second stage (a small change or an open discussion), and a 60-minute round fits a bug and a small feature. In each stage's idea, keep the scope to one main thing: one bug (not two), or one feature with at most two edge-case rules."""
 
 BLUEPRINT_SCHEMA = {
     "type": "object",
@@ -326,11 +443,15 @@ def recent_titles(sessions_dir: Path, limit: int = 12) -> list[str]:
 
 async def make_blueprint(config: dict, request: str, cwd: str, vbrief: dict | None = None, tools=None) -> dict | None:
     import random
-    suggested = random.sample(DOMAINS, 5)
-    L = [request, "", "SKILLS TO CHOOSE FROM (or name another): " + "; ".join(SKILLS),
+    systems = systems_on(config)
+    suggested = random.sample(SYSTEMS_DOMAINS if systems else DOMAINS, 5)
+    L = [request, "", "SKILLS TO CHOOSE FROM (or name another): " + "; ".join(SKILLS + (SYSTEMS_SKILLS if systems else [])),
          "SUGGESTED DOMAINS (picked at random): " + "; ".join(suggested),
          "OVERUSED (avoid unless the request asks for it): " + "; ".join(OVERUSED)]
     recent = recent_titles(Path(cwd).parent)
+    if config.get("keep_project"):
+        L.append(f"KEEP THE PROJECT: the domain is fixed by the existing project ({config['keep_project']['title']}). Plan new stages on it.")
+        recent = []
     if recent:
         L.append("RECENTLY GENERATED PROBLEMS (use a different domain): " + "; ".join(recent))
     if vbrief:
@@ -392,6 +513,11 @@ def files_dict(files: list[dict]) -> dict[str, str]:
     return {f["path"].lstrip("/"): f["content"] for f in files}
 
 
+def test_timeout(plan: dict) -> float:
+    """Seconds per test. Concurrent code gets more room (sleeps, threads starting up, subprocesses)."""
+    return 8.0 if plan.get("systems") else 3.0
+
+
 async def _verify_codebase(plan: dict, workdir: Path) -> list[str]:
     problems: list[str] = []
     stages = plan["stages"]
@@ -402,16 +528,23 @@ async def _verify_codebase(plan: dict, workdir: Path) -> list[str]:
         return ["files is empty: a codebase plan needs the starting project"]
     bad: set = set()
     trivial: list[int] = []
+    # Concurrent code: run everything 3 times, so a test that only passes sometimes is caught here, not in the interview.
+    runs = 3 if plan.get("systems") else 1
+    tt = test_timeout(plan)
     for k, stage in enumerate(stages):
-        # Before this stage's fix, at least one of its tests must fail.
-        before = await runner.run_tests(vdir, None, _stage_tests(stage, k), files=state) if stage["tests"] else {"load_error": None, "results": []}
-        if not before["load_error"] and before["results"] and all(r["status"] == "passed" for r in before["results"]):
-            trivial.append(k)
-            problems.append(f"Stage {k + 1} tests all pass on the code before the stage's change, so they don't reproduce the bug / require the feature.")
+        # Before this stage's fix, at least one of its tests must fail (every time, for concurrent code).
+        for _ in range(runs if stage["tests"] else 0):
+            before = await runner.run_tests(vdir, None, _stage_tests(stage, k), test_timeout=tt, files=state)
+            if not before["load_error"] and before["results"] and all(r["status"] == "passed" for r in before["results"]):
+                trivial.append(k)
+                problems.append(f"Stage {k + 1} tests all pass on the code before the stage's change"
+                                + (" in at least one of 3 runs, so they don't reliably reproduce the bug." if runs > 1 else ", so they don't reproduce the bug / require the feature."))
+                break
         state = {**state, **files_dict(stage["reference_files"])}
         tests = [t for j in range(k + 1) for t in _stage_tests(stages[j], j)]
-        res = await runner.run_tests(vdir, None, tests, files=state)
-        _collect_failures(res, bad, problems, f"the project after stage {k + 1}'s reference_files")
+        for i in range(runs):
+            res = await runner.run_tests(vdir, None, tests, test_timeout=tt, files=state)
+            _collect_failures(res, bad, problems, f"the project after stage {k + 1}'s reference_files" + (f" (run {i + 1} of {runs})" if runs > 1 else ""))
     for j, stage in enumerate(stages):
         stage["tests"] = [t for t in stage["tests"] if (j, t["name"]) not in bad]
     plan["_trivial_stages"] = trivial
@@ -541,7 +674,7 @@ async def make_plan(config: dict, workdir: Path, cwd: str, progress, materials: 
 
     variant = config.get("variant")
     vbrief = None
-    if variant:
+    if variant and not config.get("keep_project"):  # a kept project already fixes the domain
         n = len(variant["priors"])
         tried = sum(len(p["attempts"]) for p in variant["priors"])
         await progress(f"Reviewing your {n} earlier problem{'s' if n != 1 else ''} from this request"
@@ -563,7 +696,9 @@ async def make_plan(config: dict, workdir: Path, cwd: str, progress, materials: 
 
     # Files already in the folder (uploaded data) survive a rewrite; anything a plan generated doesn't.
     keep = {f for f in workdir.rglob("*") if f.is_file()}
-    plan, problems = await _write_and_verify(prompt, workdir, cwd, tools, progress)
+    kept = (config.get("keep_project") or {}).get("files")  # regenerate that keeps the codebase
+    flags = {"systems": True} if systems_on(config) else {}
+    plan, problems = await _write_and_verify(prompt, workdir, cwd, tools, progress, kept, flags)
 
     # Is it really doable in the time? Writers underestimate, so a second pass estimates honestly
     # and, if a stage is too big, the plan is written again with cuts.
@@ -589,7 +724,7 @@ async def make_plan(config: dict, workdir: Path, cwd: str, progress, materials: 
             for f in workdir.rglob("*"):
                 if f.is_file() and f not in keep:
                     f.unlink()
-            plan, problems = await _write_and_verify(prompt, workdir, cwd, tools, progress)
+            plan, problems = await _write_and_verify(prompt, workdir, cwd, tools, progress, kept, flags)
         size = await check_size(plan, duration, cwd)
         log.info("size re-check: %s", size)
         def badness(z):  # how far over time the worst stage is, plus a penalty per ticket that gives too much away
@@ -619,7 +754,7 @@ async def make_plan(config: dict, workdir: Path, cwd: str, progress, materials: 
                 if f.is_file() and f not in keep:
                     f.unlink()
             first, first_problems = plan, problems
-            plan, problems = await _write_and_verify(prompt + variants.rewrite_text(plan, verdict), workdir, cwd, tools, progress)
+            plan, problems = await _write_and_verify(prompt + variants.rewrite_text(plan, verdict), workdir, cwd, tools, progress, kept, flags)
             verdict2 = await variants.check(plan, variant, vbrief, cwd)
             log.info("variant re-check: %s", verdict2)
             if len(verdict2["overlaps"]) > len(verdict["overlaps"]) and first["format"] != "notebook":
@@ -632,6 +767,10 @@ async def make_plan(config: dict, workdir: Path, cwd: str, progress, materials: 
             "of": [p["title"] for p in variant["priors"]],
         }
 
+    if config.get("format") == "ai":
+        plan["ai_assist"] = True
+    plan["ai_assist"] = bool(plan.get("ai_assist")) and plan["format"] == "codebase"
+    plan["systems"] = bool(plan.get("systems")) and plan["format"] == "codebase"
     plan["size_check"] = size
     if bp:
         plan["blueprint"] = bp
@@ -646,12 +785,12 @@ SIZE_SYSTEM = """You estimate how long a practice interview problem really takes
 For each stage, list the work items with realistic minutes for that person and add them up. Use these as anchors:
 - reading and clarifying a stage prompt: 2-3 min
 - coding: a simple method 3-5 min; each extra rule or edge case +2-3 min; a method with real logic (sorting with tie-breaks, windows, nested data) 8-12 min; one failing test and fix 3-5 min
-- codebase: getting oriented in a new project 5-8 min (first stage; more for more files); one bug in unread code from reproducing to fixed 10-15 min; a feature touching 2-3 files plus tests 15-25 min
+- codebase: getting oriented in a new project 6-10 min for about 1000-1500 lines (first stage; they skim, they don't read every file; more for a bigger project); one bug in unread code from reproducing and finding it to fixed 12-18 min; a feature touching 2-3 files plus tests 18-28 min
 - notebook: one question needing a merge or groupby and a careful look at the data 8-12 min
 - writing their own test cases, when a stage asks for them: 5-8 min
 - follow-up questions after the stage is solved, answered out loud: 2-3 min each; they come out of the same stage budget, so include them
 "Lines the candidate must write or change" is measured from the reference solution: a real person writes about 2-4 lines a minute including thinking, less for tricky logic.
-Be honest, not optimistic. Then for every stage whose estimate is above the target, say concretely what to cut to bring it to the target: a whole requirement, method, edge case, a second follow-up question, or a test the candidate must write. Keep at least one follow-up question per stage; the interviewer already shortens follow-ups when time runs short. Never suggest making it faster by telling the candidate more (naming the file or function where the bug is, giving signatures or helper functions to use, adding repro code). That makes the interview less real.
+Be honest, not optimistic. Then for every stage whose estimate is above the target, say concretely what to cut to bring it to the target: a whole requirement, method, edge case, a second follow-up question, or a test the candidate must write. Keep at least one follow-up question per stage; the interviewer already shortens follow-ups when time runs short. In a codebase round the starting project's size is chosen on purpose (big enough that the candidate has to search, not read everything): never suggest shrinking the project; cut what the tickets ask instead. Never suggest making it faster by telling the candidate more (naming the file or function where the bug is, giving signatures or helper functions to use, adding repro code). That makes the interview less real.
 
 Also check each ticket reads like a real one at its spec_level. Write a problem in "realism" only when it gives away part of what the stage is meant to test; otherwise write "" (minor wording, bold text or style is fine; don't write "mostly fine"). Naming the one entry point or setting the tests call is fine at any level:
 - "exact": fine to give the full API.
@@ -688,6 +827,14 @@ def _changed_lines(old: str, new: str) -> int:
 
 def size_text(plan: dict, duration: int) -> str:
     L = [f"Interview length: {duration} min. Format: {plan.get('format')}. Title: {plan.get('title')}"]
+    if plan.get("ai_assist"):
+        L.append("AI-ASSISTED ROUND: the candidate has an AI chat assistant that writes code they review and apply, so typing time is small. "
+                 "Count instead: reading and planning each part 3-5 min, each prompt plus reviewing its change 3-5 min, running tests and tracing a "
+                 "failure 5-8 min, asking about underspecified details 1-2 min each. Lines to write matter much less here.")
+    if plan.get("systems"):
+        L.append("CONCURRENCY / SYSTEMS ROUND: this code is slower to write and debug than plain logic. Anchors: a worker pool or scheduler with a "
+                 "concurrency cap 15-25 min; finding a race or a stuck thread from a symptom 12-20 min; adding retries with backoff or a timeout 8-12 min; "
+                 "a graph step (dependency order, cycle check, skipping everything downstream) 6-10 min on top.")
     base = {f["path"]: f["content"] for f in plan.get("files") or []}
     if base:
         L.append(f"Project the candidate starts with: {len(base)} files, {sum(c.count(chr(10)) + 1 for c in base.values())} lines")
@@ -857,7 +1004,8 @@ async def _revise(prompt: str, plan: dict, size: dict, workdir: Path, cwd: str, 
     return new, problems
 
 
-async def _write_and_verify(prompt: str, workdir: Path, cwd: str, tools, progress) -> tuple[dict, list[str]]:
+async def _write_and_verify(prompt: str, workdir: Path, cwd: str, tools, progress, kept: list[dict] | None = None,
+                            flags: dict | None = None) -> tuple[dict, list[str]]:
     try:
         plan = await llm.ask_json(PLAN_SYSTEM, prompt, PLAN_SCHEMA, model=llm.PLAN_MODEL, effort=llm.PLAN_EFFORT, timeout=llm.PLAN_TIMEOUT, cwd=cwd, tools=tools)
     except llm.LLMError as e:
@@ -866,6 +1014,8 @@ async def _write_and_verify(prompt: str, workdir: Path, cwd: str, tools, progres
         log.warning("plan generation failed (%s); retrying with %s", e, llm.FALLBACK_PLAN_MODEL)
         await progress("That took too long; retrying with a faster model...")
         plan = await llm.ask_json(PLAN_SYSTEM, prompt, PLAN_SCHEMA, model=llm.FALLBACK_PLAN_MODEL, timeout=llm.PLAN_TIMEOUT, cwd=cwd, tools=tools)
+    merge_kept_files(plan, kept)
+    plan.update(flags or {})
 
     await progress("Running the reference solution against the tests...")
     original = json.loads(json.dumps(plan))
@@ -883,6 +1033,8 @@ async def _write_and_verify(prompt: str, workdir: Path, cwd: str, tools, progres
         )
         try:
             fixed = await llm.ask_json(PLAN_SYSTEM, repair_prompt, PLAN_SCHEMA, model=llm.PLAN_MODEL, effort=llm.PLAN_EFFORT, timeout=llm.PLAN_TIMEOUT, cwd=cwd, tools=tools)
+            merge_kept_files(fixed, plan["files"])  # in case it returned only some files again
+            fixed.update(flags or {})
             await progress("Re-checking the fixed tests...")
             problems2 = await verify(fixed, workdir)
             if len(problems2) <= len(problems):
